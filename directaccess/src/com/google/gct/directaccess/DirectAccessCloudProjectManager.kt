@@ -177,6 +177,9 @@ class DirectAccessCloudProjectManager(val cloudProject: CloudProjectEntry, priva
 
   val isBillingEnabledFlow: RefreshableStateFlow<Boolean?> =
     RefreshableStateFlow(scope, TimeUnit.MINUTES.toMillis(30)) {
+      if (StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) {
+        return@RefreshableStateFlow null
+      }
       try {
         service<CloudClientService>().client.isBillingEnabled(cloudProject.name)
       } catch (e: Exception) {

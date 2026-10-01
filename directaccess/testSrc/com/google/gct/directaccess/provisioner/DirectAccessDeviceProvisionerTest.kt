@@ -149,6 +149,8 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 class DirectAccessDeviceProvisionerTest {
@@ -346,7 +348,12 @@ class DirectAccessDeviceProvisionerTest {
 
     // Log out
     loginUsersRule.logOut("test@google.com")
-    yieldUntil { provisioner.templates.value.all { !it.activationAction.presentation.value.enabled } }
+    yieldUntil {
+      provisioner.templates.value.all {
+        !it.activationAction.presentation.value.enabled &&
+          it.activationAction.presentation.value.detail == "Device unavailable: click the Firebase action to address issues."
+      }
+    }
 
     // Login without access.
     isOAuthTokenAvailable = false
@@ -361,6 +368,21 @@ class DirectAccessDeviceProvisionerTest {
   }
 
   @Test
+  fun testUnavailableTemplatesWhenCloudBrandingEnabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    yieldUntil { provisioner.templates.value.isNotEmpty() }
+    yieldUntil { provisioner.templates.value.all { it.activationAction.presentation.value.enabled } }
+    loginUsersRule.logOut("test@google.com")
+    yieldUntil {
+      provisioner.templates.value.all {
+        !it.activationAction.presentation.value.enabled &&
+          it.activationAction.presentation.value.detail ==
+            "Device unavailable: click the 'Configure Device Streaming Project' action to address issues."
+      }
+    }
+  }
+
+  @Test
   fun testRemovedTemplates() = runBlockingWithTimeout {
     yieldUntil { provisioner.templates.value.isNotEmpty() }
     yieldUntil { provisioner.templates.value.all { it.activationAction.presentation.value.enabled } }
@@ -371,8 +393,26 @@ class DirectAccessDeviceProvisionerTest {
       provisioner.templates.value.all {
         !it.activationAction.presentation.value.enabled &&
           it.activationAction.presentation.value.detail == "${it.properties.title} removed from the Firebase Test Lab catalog." &&
-          it.state.error?.severity == DeviceError.Severity.WARNING
-        it.state.error?.message == "No longer available"
+          it.state.error?.severity == DeviceError.Severity.WARNING &&
+          it.state.error?.message == "No longer available"
+      }
+    }
+  }
+
+  @Test
+  fun testRemovedTemplatesWhenCloudBrandingEnabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    yieldUntil { provisioner.templates.value.isNotEmpty() }
+    yieldUntil { provisioner.templates.value.all { it.activationAction.presentation.value.enabled } }
+    val accessibleDevicesFlow =
+      projectRule.project.service<DirectAccessService>().cloudProjectManager.value?.accessibleDeviceInfoListFlow?.stateFlow
+    (accessibleDevicesFlow as MutableStateFlow).value = listOf()
+    yieldUntil {
+      provisioner.templates.value.all {
+        !it.activationAction.presentation.value.enabled &&
+          it.activationAction.presentation.value.detail == "${it.properties.title} removed from the Google Cloud catalog." &&
+          it.state.error?.severity == DeviceError.Severity.WARNING &&
+          it.state.error?.message == "No longer available"
       }
     }
   }
@@ -703,6 +743,50 @@ class DirectAccessDeviceProvisionerTest {
   }
 
   @Test
+  fun activateDeviceWhenOutOfQuotaWhenCloudBrandingEnabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    service.config = FakeDirectAccessGrpcService.Config(maxReservations = 0)
+    val template = plugin.templates.value[0] as DirectAccessDeviceTemplate
+
+    try {
+      template.activationAction.activate()
+      fail("Expected an exception to be thrown")
+    } catch (e: DeviceActionException) {
+      assertThat(e.message)
+        .isEqualTo(
+          "Your Google Cloud project has reached its Android Device Streaming quota limit. " +
+            "Check your project's quota and billing settings in the Google Cloud console."
+        )
+    }
+  }
+
+  @Test
+  fun extendReservationWhenOutOfQuotaWhenCloudBrandingEnabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    service.config = FakeDirectAccessGrpcService.Config(shouldExtendReservation = false)
+    val template = plugin.templates.value[0]
+
+    // Activate device
+    template.activationAction.activate()
+    yieldUntil { provisioner.devices.value.isNotEmpty() }
+    assertThat(provisioner.devices.value.size).isEqualTo(1)
+
+    val handle = (provisioner.devices.value[0])
+    yieldUntil { handle.state.reservation != null }
+    val dialogMessage = CompletableDeferred<String>()
+    TestDialogManager.setTestDialog { message ->
+      dialogMessage.complete(message)
+      MessageDialog.OK_EXIT_CODE
+    }
+    handle.launchCatchingDeviceActionException { handle.reservationAction?.reserve(Duration.ofMinutes(1)) }
+    assertThat(dialogMessage.await())
+      .isEqualTo(
+        "Your Google Cloud project has reached its Android Device Streaming quota limit. " +
+          "Check your project's quota and billing settings in the Google Cloud console."
+      )
+  }
+
+  @Test
   fun testActionsInNotificationOnDisconnectDevice() = runBlockingWithTimeout {
     val template = plugin.templates.value[0]
 
@@ -742,6 +826,29 @@ class DirectAccessDeviceProvisionerTest {
       assertThat(handle.connectionState).isInstanceOf(ConnectionState.Disconnected::class.java)
       yieldUntil { plugin.devices.value.isEmpty() }
     }
+  }
+
+  @Test
+  fun testNotificationOnDisconnectDeviceWhenCloudBrandingEnabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    val template = plugin.templates.value[0]
+
+    val handle = template.activationAction.activate() as DirectAccessDeviceHandle
+    yieldUntil { provisioner.devices.value.isNotEmpty() }
+
+    directAccessReservationManager.fetchReservationFlow(handle.reservation.name).waitUntilActive()
+
+    handle.deactivationAction.deactivate()
+    yieldUntil { handle.connectionState is ConnectionState.Disconnected }
+
+    val notificationsList = getNotifications(projectRule.project)
+    assertThat(notificationsList.size).isEqualTo(1)
+
+    notificationsList[0].assertDeviceDisconnectedNotification(
+      handle,
+      expectedBranding = "Google Cloud",
+      waitForNotificationExpiry = false,
+    )
   }
 
   @Test
@@ -1330,6 +1437,36 @@ class DirectAccessDeviceProvisionerTest {
   }
 
   @Test
+  fun testLogoutDialogTitleWhenCloudBrandingDisabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(false, projectRule.disposable)
+    assertFailsWith<IllegalArgumentException> { plugin.getLogoutDialogTitleAndMessage(emptyList()) }
+
+    val template = plugin.templates.value[0]
+    val handle = template.activationAction.activate() as DirectAccessDeviceHandle
+    val (singleTitle, _) = plugin.getLogoutDialogTitleAndMessage(listOf(handle))
+    assertThat(singleTitle).isEqualTo("Firebase Google Pixel 5 is connected")
+
+    val template2 = plugin.templates.value[1]
+    val handle2 = template2.activationAction.activate() as DirectAccessDeviceHandle
+    val (multiTitle, _) = plugin.getLogoutDialogTitleAndMessage(listOf(handle, handle2))
+    assertThat(multiTitle).isEqualTo("Firebase devices connected")
+  }
+
+  @Test
+  fun testLogoutDialogTitleWhenCloudBrandingEnabled() = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    val template = plugin.templates.value[0]
+    val handle = template.activationAction.activate() as DirectAccessDeviceHandle
+    val (singleTitle, _) = plugin.getLogoutDialogTitleAndMessage(listOf(handle))
+    assertThat(singleTitle).isEqualTo("Google Pixel 5 on Google Cloud is connected")
+
+    val template2 = plugin.templates.value[1]
+    val handle2 = template2.activationAction.activate() as DirectAccessDeviceHandle
+    val (multiTitle, _) = plugin.getLogoutDialogTitleAndMessage(listOf(handle, handle2))
+    assertThat(multiTitle).isEqualTo("Google Cloud devices connected")
+  }
+
+  @Test
   fun testReserveNewDeviceFromNotification() = runBlockingWithTimeout {
     val template = plugin.templates.value[0] as DirectAccessDeviceTemplate
     val handle = template.activationAction.activate() as DirectAccessDeviceHandle
@@ -1532,6 +1669,18 @@ class DirectAccessDeviceProvisionerTest {
   }
 
   @Test
+  fun testCloudUsagePromptBeforeReservingDevice() {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    testUsagePromptBeforeReservingDevice(
+      null,
+      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your Google Cloud project has billing enabled, this session may incur billed usage.",
+      "You have another device streaming session. Devices are reserved for 15 minutes. Unused minutes will be returned. If your Google Cloud project has billing enabled, this session may incur billed usage.",
+      CLOUD_SINGLE_DEVICE_DO_NOT_ASK,
+      CLOUD_MULTI_DEVICE_DO_NOT_ASK,
+    )
+  }
+
+  @Test
   fun testTemplateStateAndActivationWithViewerPermission() = runBlockingWithTimeout {
     yieldUntil { provisioner.templates.value.isNotEmpty() }
     val cloudProjectManager = projectRule.project.directAccessCloudProjectManager!!
@@ -1672,6 +1821,37 @@ class DirectAccessDeviceProvisionerTest {
     assertThat(manager.permissionFlow.value).isNotInstanceOf(DirectAccessPermissionStatus.ApiNotEnabled::class.java)
   }
 
+  @Test
+  fun testIsBillingEnabledNotFetchedWhenCloudBrandingEnabled(): Unit = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    val mockClientService = mock<CloudClientService>()
+    val mockClient = mock<CloudClient>()
+    whenever(mockClientService.client).thenReturn(mockClient)
+    ApplicationManager.getApplication().replaceService(CloudClientService::class.java, mockClientService, projectRule.disposable)
+
+    val cloudProject = CloudProjectEntry("user", "project")
+    val manager = DirectAccessCloudProjectManager(cloudProject, scope)
+
+    assertThat(manager.isBillingEnabledFlow.value).isNull()
+    verify(mockClient, never()).isBillingEnabled(any())
+  }
+
+  @Test
+  fun testIsBillingEnabledFetchedWhenCloudBrandingDisabled(): Unit = runBlockingWithTimeout {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(false, projectRule.disposable)
+    val mockClientService = mock<CloudClientService>()
+    val mockClient = mock<CloudClient>()
+    whenever(mockClientService.client).thenReturn(mockClient)
+    whenever(mockClient.isBillingEnabled(any())).thenReturn(true)
+    ApplicationManager.getApplication().replaceService(CloudClientService::class.java, mockClientService, projectRule.disposable)
+
+    val cloudProject = CloudProjectEntry("user", "project")
+    val manager = DirectAccessCloudProjectManager(cloudProject, scope)
+
+    assertThat(manager.isBillingEnabledFlow.value).isTrue()
+    verify(mockClient).isBillingEnabled("project")
+  }
+
   private suspend fun testCorrectIcon(template: DirectAccessDeviceTemplate, iconDescription: String) {
     val handle = template.activationAction.activate() as DirectAccessDeviceHandle
     session.hostServices.connect(handle.connection.deviceAddress()!!)
@@ -1699,17 +1879,20 @@ class DirectAccessDeviceProvisionerTest {
 
   private suspend fun Notification.assertDeviceDisconnectedNotification(
     handle: DirectAccessDeviceHandle,
-    actionAssertBlock: suspend (Notification) -> Unit,
-  ) =
+    expectedBranding: String = "Firebase",
+    waitForNotificationExpiry: Boolean = true,
+    actionAssertBlock: suspend (Notification) -> Unit = {},
+  ) {
     assertDeviceNotification(
       "Direct Access",
-      "${handle.deviceName} on Firebase stopped",
+      "${handle.deviceName} on $expectedBranding stopped",
       "You can reconnect to the same ${handle.deviceName} for up to 5 minutes before the device is wiped",
       handle.icon,
       listOf("Reconnect to Device", "Return and erase device"),
-      true,
+      waitForNotificationExpiry,
       actionAssertBlock,
     )
+  }
 
   private suspend fun Notification.assertDeviceNotification(
     notificationGroupId: String = "Direct Access",

@@ -32,6 +32,8 @@ import icons.FirebaseIcons
 import icons.StudioIcons
 import org.jetbrains.annotations.VisibleForTesting
 
+internal const val CONFIGURE_PROJECT_ACTION_TEXT = "Configure Device Streaming Project"
+
 @VisibleForTesting val firebaseIconWithErrors = layeredIcon { arrayOf(FirebaseIcons.ACTION_ICON, StudioIcons.Common.ERROR_DECORATOR) }
 @VisibleForTesting
 val googleCloudIconWithErrors = layeredIcon { arrayOf(StudioIcons.DeviceExplorer.DEVICE_LAB_SETTINGS, StudioIcons.Common.ERROR_DECORATOR) }
@@ -41,7 +43,7 @@ class SelectProjectAction : AnAction() {
 
   override fun update(e: AnActionEvent) {
     e.presentation.isEnabled = true
-    e.presentation.text = "Configure Device Streaming Project"
+    e.presentation.text = CONFIGURE_PROJECT_ACTION_TEXT
     if (e.project == null) {
       e.presentation.isVisible = false
       return

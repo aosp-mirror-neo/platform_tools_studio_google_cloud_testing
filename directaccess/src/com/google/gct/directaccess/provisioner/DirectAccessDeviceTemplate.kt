@@ -31,12 +31,14 @@ import com.android.sdklib.deviceprovisioner.TemplateActivationAction
 import com.android.sdklib.deviceprovisioner.TemplateState
 import com.android.tools.idea.concurrency.createChildScope
 import com.android.tools.idea.deviceprovisioner.StudioDefaultDeviceActionPresentation
+import com.android.tools.idea.flags.StudioFlags
 import com.google.cloud.devicestreaming.v1.DeviceSession as Reservation
 import com.google.gct.directaccess.DirectAccessDeprecationState
 import com.google.gct.directaccess.DirectAccessOnboardingService
 import com.google.gct.directaccess.DirectAccessService
 import com.google.gct.directaccess.analytics.DirectAccessUsageTracker
 import com.google.gct.directaccess.directAccessCloudProjectManager
+import com.google.gct.directaccess.ui.actions.CONFIGURE_PROJECT_ACTION_TEXT
 import com.google.services.firebase.directaccess.client.DirectAccessReservationManager
 import com.google.services.firebase.directaccess.client.findOrCreateReservation
 import com.google.services.firebase.directaccess.client.waitUntilActive
@@ -92,9 +94,14 @@ internal const val SPARK_SINGLE_DEVICE_DO_NOT_ASK = "device.streaming.spark.sing
 internal const val SPARK_MULTI_DEVICE_DO_NOT_ASK = "device.streaming.spark.multi.device.do.not.ask"
 internal const val BLAZE_SINGLE_DEVICE_DO_NOT_ASK = "device.streaming.blaze.single.device.do.not.ask"
 internal const val BLAZE_MULTI_DEVICE_DO_NOT_ASK = "device.streaming.blaze.multi.device.do.not.ask"
+internal const val CLOUD_SINGLE_DEVICE_DO_NOT_ASK = "device.streaming.cloud.single.device.do.not.ask"
+internal const val CLOUD_MULTI_DEVICE_DO_NOT_ASK = "device.streaming.cloud.multi.device.do.not.ask"
 
 private const val BLAZE_PRICE_LINK = "https://d.android.com/r/studio-ui/device-streaming/pricing"
 private const val BLAZE_PRICE_LEARN_MORE_LINK = "<a href=$BLAZE_PRICE_LINK>Learn more↗</a>"
+// TODO(b/587099573): Update pricing link for Google Cloud branding.
+private const val CLOUD_PRICE_LINK = "https://d.android.com/r/studio-ui/device-streaming/pricing"
+private const val CLOUD_PRICE_LEARN_MORE_LINK = "<a href=$CLOUD_PRICE_LINK>Learn more↗</a>"
 
 class DirectAccessDeviceTemplate(
   private val project: Project,
@@ -246,11 +253,7 @@ class DirectAccessDeviceTemplate(
                 isActivationStarted.value = false
                 if (e is StatusRuntimeException && e.status.code == RESOURCE_EXHAUSTED) {
                   trackReserveDevice(false, failureReason = FailureReason.RESOURCE_EXHAUSTED, isDefaultApiApplied = isDefaultApiEnabled)
-                  throw DeviceActionException(
-                    "All Spark plan minutes for the current period have been used. " +
-                      "Upgrade to a Blaze plan to immediately continue using this service.",
-                    e,
-                  )
+                  throw DeviceActionException(resourceExhaustedErrorMessage(), e)
                 }
                 trackReserveDevice(false, failureReason = FailureReason.UNKNOWN_FAILURE, isDefaultApiApplied = isDefaultApiEnabled)
                 throw DeviceActionException("Failed to reserve a device. Please try again.", e)
@@ -281,50 +284,79 @@ class DirectAccessDeviceTemplate(
       }
 
       private suspend fun confirmUsageMinutes(): Boolean {
-        val billingStatus = project.directAccessCloudProjectManager?.isBillingEnabledFlow?.value
         val isMultiDevice = devices.value.filterIsInstance<DirectAccessDeviceHandle>().isNotEmpty()
-        val persistenceKey = getPersistenceKeyForDoNoAsk(billingStatus, isMultiDevice)
-        val (title, message) = getDialogTitleAndMessage(billingStatus)
+        val isCloudBranding = StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()
+        val billingStatus = if (isCloudBranding) null else project.directAccessCloudProjectManager?.isBillingEnabledFlow?.value
+        val persistenceKey = getPersistenceKeyForDoNoAsk(billingStatus, isMultiDevice, isCloudBranding)
+        if (PropertiesComponent.getInstance(project).getBoolean(persistenceKey, false)) {
+          return true
+        }
+        val (title, message) = getDialogTitleAndMessage(billingStatus, isMultiDevice, isCloudBranding)
 
-        return PropertiesComponent.getInstance(project).getBoolean(persistenceKey, false) ||
-          withContext(Dispatchers.EDT) {
-            MessageDialogBuilder.yesNo(title, message)
-              .doNotAsk(
-                object : DoNotAskOption.Adapter() {
-                  override fun rememberChoice(isSelected: Boolean, exitCode: Int) {
-                    if (exitCode == MessageDialog.OK_EXIT_CODE) {
-                      PropertiesComponent.getInstance(project).setValue(persistenceKey, isSelected)
-                    }
+        return withContext(Dispatchers.EDT) {
+          MessageDialogBuilder.yesNo(title, message)
+            .doNotAsk(
+              object : DoNotAskOption.Adapter() {
+                override fun rememberChoice(isSelected: Boolean, exitCode: Int) {
+                  if (exitCode == MessageDialog.OK_EXIT_CODE) {
+                    PropertiesComponent.getInstance(project).setValue(persistenceKey, isSelected)
                   }
                 }
-              )
-              .ask(project)
-          }
+              }
+            )
+            .ask(project)
+        }
       }
 
-      private fun getPersistenceKeyForDoNoAsk(billingStatus: Boolean?, isMultiDevice: Boolean) =
-        when (billingStatus) {
-          null -> UNKNOWN_DEVICE_DO_NOT_ASK
-          false -> if (isMultiDevice) SPARK_MULTI_DEVICE_DO_NOT_ASK else SPARK_SINGLE_DEVICE_DO_NOT_ASK
-          true -> if (isMultiDevice) BLAZE_MULTI_DEVICE_DO_NOT_ASK else BLAZE_SINGLE_DEVICE_DO_NOT_ASK
+      private fun getPersistenceKeyForDoNoAsk(
+        billingStatus: Boolean?,
+        isMultiDevice: Boolean,
+        isCloudBranding: Boolean,
+      ) =
+        if (isCloudBranding) {
+          if (isMultiDevice) CLOUD_MULTI_DEVICE_DO_NOT_ASK else CLOUD_SINGLE_DEVICE_DO_NOT_ASK
+        } else {
+          when (billingStatus) {
+            null -> UNKNOWN_DEVICE_DO_NOT_ASK
+            false -> if (isMultiDevice) SPARK_MULTI_DEVICE_DO_NOT_ASK else SPARK_SINGLE_DEVICE_DO_NOT_ASK
+            true -> if (isMultiDevice) BLAZE_MULTI_DEVICE_DO_NOT_ASK else BLAZE_SINGLE_DEVICE_DO_NOT_ASK
+          }
         }
 
-      private fun getDialogTitleAndMessage(billingStatus: Boolean?): Pair<String, String> {
-        val devices = devices.value.filterIsInstance<DirectAccessDeviceHandle>()
+      private fun getDialogTitleAndMessage(
+        billingStatus: Boolean?,
+        isMultiDevice: Boolean,
+        isCloudBranding: Boolean,
+      ): Pair<String, String> {
+        if (isCloudBranding) {
+          return if (!isMultiDevice) {
+            Pair(
+              "Connect to ${properties.title}",
+              "Devices are reserved for 15 minutes. Unused minutes will be returned. " +
+                "If your Google Cloud project has billing enabled, this session may incur billed usage.\n$CLOUD_PRICE_LEARN_MORE_LINK",
+            )
+          } else {
+            Pair(
+              "Reserving Multiple Streaming Devices",
+              "You have another device streaming session. Devices are reserved for 15 minutes. " +
+                "Unused minutes will be returned. If your Google Cloud project has billing enabled, " +
+                "this session may incur billed usage.\n$CLOUD_PRICE_LEARN_MORE_LINK",
+            )
+          }
+        }
 
-        val defaultReservationMinutes = 15
-        return if (devices.isEmpty()) {
+        return if (!isMultiDevice) {
           when (billingStatus) {
             null ->
               Pair(
                 "Connect to ${properties.title}",
-                "Devices are reserved for $defaultReservationMinutes minutes. Unused minutes will be returned. " +
+                "Devices are reserved for 15 minutes. Unused minutes will be returned. " +
                   "If your project is a Blaze plan you may incur charges. $BLAZE_PRICE_LEARN_MORE_LINK",
               )
             false ->
               Pair(
                 "Connect to ${properties.title}",
-                "Devices are reserved for $defaultReservationMinutes minutes and count toward your Spark Plan free minutes. When you end your session unused time is refunded.",
+                "Devices are reserved for 15 minutes and count toward your Spark Plan free minutes. When you end your session unused time is refunded.",
               )
             true ->
               Pair(
@@ -338,7 +370,7 @@ class DirectAccessDeviceTemplate(
             null ->
               Pair(
                 "Reserving Multiple Streaming Devices",
-                "Devices are reserved for $defaultReservationMinutes minutes. Unused minutes will be returned. " +
+                "Devices are reserved for 15 minutes. Unused minutes will be returned. " +
                   "If your project is a Blaze plan you may incur charges. $BLAZE_PRICE_LEARN_MORE_LINK",
               )
             false ->
@@ -361,9 +393,11 @@ class DirectAccessDeviceTemplate(
           ?.let { seconds -> waitTimeText(seconds, "minutes") }
           ?.let { waitingTimeText ->
             val title = "Reserve ${properties.title}"
+            val learnMoreLink =
+              if (StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) CLOUD_PRICE_LEARN_MORE_LINK else BLAZE_PRICE_LEARN_MORE_LINK
             val message =
               "The ${properties.title} will be available in $waitingTimeText.\n" +
-                "You will not be billed for this duration. $BLAZE_PRICE_LEARN_MORE_LINK"
+                "You will not be billed for this duration. $learnMoreLink"
             val result =
               withContext(Dispatchers.EDT) { Messages.showOkCancelDialog(message, title, "Reserve", "Cancel", Messages.getQuestionIcon()) }
             if (result != Messages.OK) {
@@ -442,6 +476,9 @@ class DirectAccessDeviceTemplate(
               if (deviceInfo.deviceAvailabilityEstimateSeconds?.let { it >= SHORT_AWAITING_RESERVATION_READY_TIME_LIMIT.seconds } == true)
                 StudioIcons.Avd.START_RESERVATION
               else StudioIcons.Avd.RUN
+            val isUpdatedBranding = StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()
+            val actionName = if (isUpdatedBranding) "'$CONFIGURE_PROJECT_ACTION_TEXT'" else "Firebase"
+            val catalog = if (isUpdatedBranding) "Google Cloud" else "Firebase Test Lab"
             defaultPresentation.copy(
               icon = icon,
               enabled = enabled,
@@ -451,8 +488,8 @@ class DirectAccessDeviceTemplate(
                   started -> "Activation already in progress."
                   !isServiceEnabled -> "Unsupported version: update required"
                   isCloudProjectBeingCreated -> "Android Device Streaming is setting up and will be ready in a few minutes."
-                  !reservationAvailable -> "Device unavailable: click the Firebase action to address issues."
-                  reservationAvailable && !deviceInfo.isInCatalog -> "${properties.title} removed from the Firebase Test Lab catalog."
+                  !reservationAvailable -> "Device unavailable: click the $actionName action to address issues."
+                  reservationAvailable && !deviceInfo.isInCatalog -> "${properties.title} removed from the $catalog catalog."
                   else -> throw RuntimeException("Conditions exhausted")
                 },
             )
@@ -555,6 +592,14 @@ class DirectAccessDeviceTemplate(
     override val message: String,
   ) : DeviceError
 }
+
+internal fun resourceExhaustedErrorMessage(): String =
+  if (StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) {
+    "Your Google Cloud project has reached its Android Device Streaming quota limit. " +
+      "Check your project's quota and billing settings in the Google Cloud console."
+  } else {
+    "All Spark plan minutes for the current period have been used. " + "Upgrade to a Blaze plan to immediately continue using this service."
+  }
 
 internal fun DeviceInfo.toDeviceProperties(connectionCount: Int = 0): DeviceProperties {
   val info = this

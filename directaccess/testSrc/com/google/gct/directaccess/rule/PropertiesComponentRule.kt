@@ -17,6 +17,8 @@ package com.google.gct.directaccess.rule
 
 import com.google.gct.directaccess.provisioner.BLAZE_MULTI_DEVICE_DO_NOT_ASK
 import com.google.gct.directaccess.provisioner.BLAZE_SINGLE_DEVICE_DO_NOT_ASK
+import com.google.gct.directaccess.provisioner.CLOUD_MULTI_DEVICE_DO_NOT_ASK
+import com.google.gct.directaccess.provisioner.CLOUD_SINGLE_DEVICE_DO_NOT_ASK
 import com.google.gct.directaccess.provisioner.SPARK_MULTI_DEVICE_DO_NOT_ASK
 import com.google.gct.directaccess.provisioner.SPARK_SINGLE_DEVICE_DO_NOT_ASK
 import com.google.gct.directaccess.provisioner.UNKNOWN_DEVICE_DO_NOT_ASK
@@ -31,6 +33,8 @@ private val keyList =
     SPARK_MULTI_DEVICE_DO_NOT_ASK,
     BLAZE_SINGLE_DEVICE_DO_NOT_ASK,
     BLAZE_MULTI_DEVICE_DO_NOT_ASK,
+    CLOUD_SINGLE_DEVICE_DO_NOT_ASK,
+    CLOUD_MULTI_DEVICE_DO_NOT_ASK,
   )
 
 class PropertiesComponentRule(private val projectRule: ProjectRule) : ExternalResource() {

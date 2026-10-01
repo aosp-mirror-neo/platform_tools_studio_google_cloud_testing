@@ -18,6 +18,7 @@ package com.google.gct.directaccess.provisioner
 import com.android.sdklib.deviceprovisioner.DeviceState
 import com.android.tools.idea.deviceprovisioner.launchCatchingDeviceActionException
 import com.android.tools.idea.deviceprovisioner.runCatchingDeviceActionException
+import com.android.tools.idea.flags.StudioFlags
 import com.android.tools.idea.streaming.core.DevicePanel
 import com.google.services.firebase.directaccess.client.DirectAccessConnection.ConnectionState
 import com.google.services.firebase.directaccess.client.deviceAddress
@@ -138,11 +139,12 @@ class DirectAccessNotificationManager(private val project: Project, private val 
         val phrase = getDeviceDisconnectedNotificationPhrase(it) ?: return
         getDeviceDisconnectedNotificationMessage(deviceName, phrase)
       } ?: ""
+    val branding = if (StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) "Google Cloud" else "Firebase"
     onEdt {
       if (project.isDisposed) return@onEdt
       deviceDisconnectedNotification =
         notificationGroup
-          .createNotification("$deviceName on Firebase stopped", message, NotificationType.INFORMATION)
+          .createNotification("$deviceName on $branding stopped", message, NotificationType.INFORMATION)
           .addAction(
             NotificationAction.createExpiring("Reconnect to Device") { _, _ ->
               deviceHandle.launchCatchingDeviceActionException(project = project) { activationAction.activate() }
