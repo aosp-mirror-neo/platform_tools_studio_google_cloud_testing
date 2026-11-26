@@ -16,11 +16,15 @@
 package com.google.gct.directaccess.ui
 
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.KeyInjectionScope
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertAny
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsToggleable
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.filterToOne
@@ -228,6 +232,66 @@ class AddDirectAccessDeviceDialogTest(private val deviceListProvider: () -> List
     assertThat(deviceSelectionListFlow.value.none { it.isSelected }).isTrue()
   }
 
+  @Test
+  fun selectionCount() {
+    composeTestRule.onNodeWithText("No devices selected").assertExists()
+    composeTestRule.onNodeWithText(phones[0].codename).onChild().performClick()
+    composeTestRule.onNodeWithText("1 device selected").assertExists()
+    composeTestRule.onNodeWithText(phones[1].codename).onChild().performClick()
+    composeTestRule.onNodeWithText("2 devices selected").assertExists()
+    composeTestRule.onNodeWithText("Show selected").assertDoesNotExist()
+  }
+
+  @Test
+  fun showSelectedHiddenBySearch() {
+    composeTestRule.onNodeWithText(phones[0].codename).onChild().performClick()
+    composeTestRule.onNode(hasSetTextAction()).performTextReplacement("no such device")
+    composeTestRule.onNodeWithText(phones[0].codename).assertDoesNotExist()
+    composeTestRule.onNodeWithText("1 device selected · 1 hidden").assertExists()
+
+    composeTestRule.onNodeWithText("Show selected").performClick()
+
+    composeTestRule.onNodeWithText(phones[0].codename).assertExists()
+    composeTestRule.onNodeWithText(phones[1].codename).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Showing only selected devices").assertExists()
+    composeTestRule.onNodeWithText("1 device selected").assertExists()
+    composeTestRule.onNodeWithText("Show selected").assertDoesNotExist()
+    composeTestRule.onNode(searchField).assertIsNotEnabled()
+    composeTestRule.onNode(hasText("Phone") and hasAnySibling(hasText("Form Factor"))).assertIsNotEnabled()
+
+    // Unchecking a device keeps it in the list until the filters are re-enabled.
+    composeTestRule.onNodeWithText(phones[0].codename).onChild().performClick()
+    composeTestRule.onNodeWithText(phones[0].codename).assertExists()
+    composeTestRule.onNodeWithText("No devices selected").assertExists()
+
+    composeTestRule.onNodeWithText("Re-enable filters").performClick()
+
+    composeTestRule.onNodeWithText("Showing only selected devices").assertDoesNotExist()
+    composeTestRule.onNode(searchField).assertIsEnabled().assertTextContains("no such device")
+    composeTestRule.onNodeWithText(phones[0].codename).assertDoesNotExist()
+  }
+
+  @Test
+  fun showSelectedHiddenByFormFactor() {
+    composeTestRule.onNodeWithText(phones[0].codename).onChild().performClick()
+    composeTestRule.onNode(hasText("Phone") and hasAnySibling(hasText("Form Factor"))).performClick()
+    composeTestRule.onNodeWithText("Wear OS").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("1 device selected · 1 hidden").assertExists()
+
+    composeTestRule.onNodeWithText("Show selected").performClick()
+
+    composeTestRule.onNodeWithText(phones[0].codename).assertExists()
+    for (device in watches) {
+      composeTestRule.onNodeWithText(device.codename).assertDoesNotExist()
+    }
+
+    composeTestRule.onNodeWithText("Re-enable filters").performClick()
+
+    composeTestRule.onNodeWithText(phones[0].codename).assertDoesNotExist()
+    composeTestRule.onNodeWithText("1 device selected · 1 hidden").assertExists()
+  }
+
   @OptIn(ExperimentalTestApi::class)
   @Test
   fun keyboard() {
@@ -285,3 +349,6 @@ private fun KeyInjectionScope.keyPress(key: Key) {
   keyDown(key)
   keyUp(key)
 }
+
+/** The search field; unlike [hasSetTextAction], this also matches it when it is disabled. */
+private val searchField = SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
