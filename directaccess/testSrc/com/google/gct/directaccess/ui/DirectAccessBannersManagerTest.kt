@@ -18,24 +18,36 @@ package com.google.gct.directaccess.ui
 import com.android.adblib.testingutils.CoroutineTestUtils.yieldUntil
 import com.android.flags.junit.FlagRule
 import com.android.tools.idea.flags.StudioFlags
+import com.android.tools.idea.gservices.DevServicesDeprecationData
+import com.android.tools.idea.gservices.DevServicesDeprecationStatus
+import com.android.tools.idea.testing.disposable
+import com.android.tools.idea.testing.flags.overrideForTest
 import com.google.common.truth.Truth.assertThat
+import com.google.gct.directaccess.DirectAccessDeprecationState
 import com.google.gct.directaccess.provisioner.DirectAccessBannersManager
 import com.google.gct.directaccess.provisioner.FETCH_INTERVAL_MILLIS
 import com.google.gct.directaccess.provisioner.serviceKey
 import com.intellij.testFramework.ProjectRule
+import com.intellij.testFramework.replaceService
+import com.intellij.util.application
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 
 class DirectAccessBannersManagerTest {
   @get:Rule val projectRule = ProjectRule()
   @get:Rule val flagRule = FlagRule(StudioFlags.DIRECT_ACCESS_SHOW_OUTAGE_NOTIFICATIONS, true)
+  @get:Rule val brandingFlagRule = FlagRule(StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING, false)
 
   private val enableBanner = MutableStateFlow(false)
   private val outageJson = MutableStateFlow("")
-  private lateinit var bannersManager: DirectAccessBannersManager
+  private var fetchCount = 0
 
   private val ignoredIncident =
     """
@@ -85,39 +97,77 @@ class DirectAccessBannersManagerTest {
 
   @Test
   fun enablesSingleBanner() = runTest {
-    outageJson.value = "[$ignoredIncident, $incident1]"
-    enableBanner.value = true
-    bannersManager = DirectAccessBannersManager(projectRule.project, backgroundScope, enableBanner) { outageJson.value }
+    val bannersManager = createBannersManager(backgroundScope, "[$ignoredIncident, $incident1]")
     yieldUntil { bannersManager.banners.value.size == 1 }
     assertThat(bannersManager.banners.value.first().text).contains("Firebase Test Lab is experiencing elevated retry rate and error rate.")
   }
 
   @Test
   fun enablesBanners() = runTest {
-    outageJson.value = "[$incident1, $incident2]"
-    enableBanner.value = true
-    bannersManager = DirectAccessBannersManager(projectRule.project, backgroundScope, enableBanner) { outageJson.value }
+    val bannersManager = createBannersManager(backgroundScope, "[$incident1, $incident2]")
     yieldUntil { bannersManager.banners.value.size == 1 }
     assertThat(bannersManager.banners.value.first().text).contains("There are 2 incidents affecting Device Streaming.")
   }
 
   @Test
   fun outageInformationUpdated() = runTest {
-    outageJson.value = "[$ignoredIncident, $incident1]"
-    enableBanner.value = true
-    bannersManager = DirectAccessBannersManager(projectRule.project, backgroundScope, enableBanner) { outageJson.value }
-    // Yield to the jobs launched from scope while creating DirectAccessBannersManager.
-    delay(1000)
+    val bannersManager = createBannersManager(backgroundScope, "[$ignoredIncident, $incident1]")
     yieldUntil { bannersManager.banners.value.size == 1 }
     assertThat(bannersManager.banners.value.first().text).contains("Firebase Test Lab is experiencing elevated retry rate and error rate.")
 
     outageJson.value = "[$ignoredIncident, $incident2]"
-    delay(FETCH_INTERVAL_MILLIS)
+    delay(FETCH_INTERVAL_MILLIS.milliseconds)
     yieldUntil {
       bannersManager.banners.value
         .firstOrNull()
         ?.text
         ?.contains("Firebase test lab is experiencing service disruptions due to issues in downstream services.") == true
+    }
+  }
+
+  @Test
+  fun disablesOutageBannerWhenCloudBrandingEnabled() = runTest {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    val bannersManager = createBannersManager(backgroundScope, "[$incident1]")
+    delay(FETCH_INTERVAL_MILLIS.milliseconds)
+
+    assertThat(fetchCount).isEqualTo(0)
+    assertThat(bannersManager.banners.value).isEmpty()
+  }
+
+  @Test
+  fun keepsDeprecationBannerWhenCloudBrandingEnabled() = runTest {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    val deprecationData =
+      MutableStateFlow(
+        DevServicesDeprecationData(
+          header = "",
+          description = "Service deprecated",
+          moreInfoUrl = "",
+          showUpdateAction = false,
+          status = DevServicesDeprecationStatus.DEPRECATED,
+        )
+      )
+    val mockDeprecationState = mock<DirectAccessDeprecationState> { on { serviceDeprecationData } doReturn deprecationData }
+    application.replaceService(DirectAccessDeprecationState::class.java, mockDeprecationState, projectRule.disposable)
+
+    val bannersManager = createBannersManager(backgroundScope, "[$incident1]")
+    delay(FETCH_INTERVAL_MILLIS.milliseconds)
+
+    assertThat(fetchCount).isEqualTo(0)
+    assertThat(bannersManager.banners.value).hasSize(1)
+    val banner = bannersManager.banners.value.single()
+    assertThat(banner).isInstanceOf(DirectAccessDeprecationBanner::class.java)
+    assertThat(banner.text).contains("Service deprecated")
+  }
+
+  private fun createBannersManager(scope: CoroutineScope, initialOutageJson: String): DirectAccessBannersManager {
+    outageJson.value = initialOutageJson
+    enableBanner.value = true
+    fetchCount = 0
+    return DirectAccessBannersManager(projectRule.project, scope, enableBanner) {
+      fetchCount++
+      outageJson.value
     }
   }
 }
