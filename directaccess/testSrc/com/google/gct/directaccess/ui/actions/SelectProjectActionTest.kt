@@ -22,6 +22,7 @@ import com.android.sdklib.deviceprovisioner.DeviceError
 import com.android.sdklib.deviceprovisioner.DeviceHandle
 import com.android.sdklib.deviceprovisioner.DeviceProvisioner
 import com.android.sdklib.deviceprovisioner.DeviceState
+import com.android.sdklib.deviceprovisioner.DeviceTemplate
 import com.android.sdklib.deviceprovisioner.DeviceType
 import com.android.sdklib.deviceprovisioner.TemplateState
 import com.android.testutils.waitForCondition
@@ -223,6 +224,7 @@ class SelectProjectActionTest {
     val mockProvisioner = mock<DeviceProvisioner>()
     val mockDeviceProvisionerService = mock<DeviceProvisionerService>()
     Mockito.doReturn(devices).whenever(mockProvisioner).devices
+    Mockito.doReturn(MutableStateFlow(listOf<DeviceTemplate>())).whenever(mockProvisioner).templates
     Mockito.doReturn(mockProvisioner).whenever(mockDeviceProvisionerService).deviceProvisioner
     projectRule.project.replaceService(DeviceProvisionerService::class.java, mockDeviceProvisionerService, projectRule.disposable)
 
@@ -594,6 +596,7 @@ class SelectProjectActionTest {
     val mockProvisioner = mock<DeviceProvisioner>()
     val mockDeviceProvisionerService = mock<DeviceProvisionerService>()
     Mockito.doReturn(devices).whenever(mockProvisioner).devices
+    Mockito.doReturn(MutableStateFlow(listOf<DeviceTemplate>())).whenever(mockProvisioner).templates
     Mockito.doReturn(mockProvisioner).whenever(mockDeviceProvisionerService).deviceProvisioner
     projectRule.project.replaceService(DeviceProvisionerService::class.java, mockDeviceProvisionerService, projectRule.disposable)
 
@@ -939,6 +942,23 @@ class SelectProjectActionTest {
     val selectDeviceAction = SelectProjectAction()
     val event = TestActionEvent.createTestEvent { null }
     selectDeviceAction.update(event)
+    assertThat(event.presentation.isEnabled).isFalse()
+    assertThat(event.presentation.isVisible).isFalse()
+  }
+
+  @Test
+  fun testActionNotVisibleWhenProjectIsDefault() = CoroutineTestUtils.runBlockingWithTimeout {
+    val defaultProject = mock<Project>()
+    doReturn(true).whenever(defaultProject).isDefault
+    val selectDeviceAction = SelectProjectAction()
+    val event = TestActionEvent.createTestEvent {
+      when (it) {
+        CommonDataKeys.PROJECT.name -> defaultProject
+        else -> null
+      }
+    }
+    selectDeviceAction.update(event)
+    assertThat(event.presentation.isEnabled).isFalse()
     assertThat(event.presentation.isVisible).isFalse()
   }
 

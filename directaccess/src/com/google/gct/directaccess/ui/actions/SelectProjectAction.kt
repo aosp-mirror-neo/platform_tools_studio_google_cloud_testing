@@ -44,8 +44,9 @@ class SelectProjectAction : AnAction() {
   override fun update(e: AnActionEvent) {
     e.presentation.isEnabled = true
     e.presentation.text = CONFIGURE_PROJECT_ACTION_TEXT
-    if (e.project == null) {
-      e.presentation.isVisible = false
+    val project = e.project
+    if (project == null || project.isDefault) {
+      e.presentation.isEnabledAndVisible = false
       return
     }
     e.presentation.isVisible = StudioFlags.DIRECT_ACCESS.get()
@@ -61,8 +62,7 @@ class SelectProjectAction : AnAction() {
     e.presentation.icon = defaultIcon
 
     val templates =
-      e.project?.service<DeviceProvisionerService>()?.deviceProvisioner?.templates?.value?.filterIsInstance<DirectAccessDeviceTemplate>()
-        ?: listOf()
+      project.service<DeviceProvisionerService>().deviceProvisioner.templates.value.filterIsInstance<DirectAccessDeviceTemplate>()
     if (!service<DirectAccessDeprecationState>().isServiceEnabledFlow.value) {
       e.presentation.isEnabled = false
       e.presentation.text =
@@ -76,16 +76,16 @@ class SelectProjectAction : AnAction() {
     }
     // An exception will be caught only when all selected templates are not disabled.
     val accessibleDevices =
-      e.project
-        ?.service<DirectAccessService>()
-        ?.cloudProjectManager
-        ?.value
+      project
+        .service<DirectAccessService>()
+        .cloudProjectManager
+        .value
         ?.accessibleDeviceInfoListFlow
         ?.stateFlow
         ?.value
         ?.map { it.key }
         ?.toSet() ?: setOf()
-    val permission = e.project?.service<DirectAccessService>()?.permissionFlow?.value
+    val permission = project.service<DirectAccessService>().permissionFlow.value
     val isError =
       (permission != null && permission !is DirectAccessPermissionStatus.Full) ||
         (templates.isNotEmpty() && templates.none { it.deviceInfo.key in accessibleDevices }) ||
