@@ -1585,8 +1585,10 @@ class DirectAccessDeviceProvisionerTest {
   fun testUnknownUsagePromptBeforeReservingDevice() =
     testUsagePromptBeforeReservingDevice(
       null,
-      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your project is a Blaze plan you may incur charges.",
-      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your project is a Blaze plan you may incur charges.",
+      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your project is a Blaze plan you may incur charges. " +
+        "<a href=https://d.android.com/r/studio-ui/device-streaming/pricing>Learn more↗</a>",
+      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your project is a Blaze plan you may incur charges. " +
+        "<a href=https://d.android.com/r/studio-ui/device-streaming/pricing>Learn more↗</a>",
       UNKNOWN_DEVICE_DO_NOT_ASK,
       UNKNOWN_DEVICE_DO_NOT_ASK,
     )
@@ -1605,8 +1607,10 @@ class DirectAccessDeviceProvisionerTest {
   fun testBlazeUsagePromptBeforeReservingDevice() =
     testUsagePromptBeforeReservingDevice(
       true,
-      "You are currently using a Firebase project on the Blaze plan. This session may incur billed usage.",
-      "You have another device streaming session. You are currently using a Firebase project on the Blaze plan. This session may incur billed usage.",
+      "You are currently using a Firebase project on the Blaze plan. This session may incur billed usage. " +
+        "<a href=https://d.android.com/r/studio-ui/device-streaming/pricing>Learn more↗</a>",
+      "You have another device streaming session. You are currently using a Firebase project on the Blaze plan. This session may incur billed usage. " +
+        "<a href=https://d.android.com/r/studio-ui/device-streaming/pricing>Learn more↗</a>",
       BLAZE_SINGLE_DEVICE_DO_NOT_ASK,
       BLAZE_MULTI_DEVICE_DO_NOT_ASK,
     )
@@ -1627,7 +1631,7 @@ class DirectAccessDeviceProvisionerTest {
     doAnswer { billingEnabledFlow }.whenever(cloudProjectManager).isBillingEnabledFlow
 
     TestDialogManager.setTestDialog { message ->
-      assertThat(message).startsWith(singleMessage)
+      assertThat(message).isEqualTo(singleMessage)
       countDownLatch.countDown()
       Messages.YES
     }
@@ -1636,7 +1640,7 @@ class DirectAccessDeviceProvisionerTest {
     yieldUntil { plugin.devices.value.size == 1 }
 
     TestDialogManager.setTestDialog { message ->
-      assertThat(message).startsWith(multiMessage)
+      assertThat(message).isEqualTo(multiMessage)
       countDownLatch.countDown()
       Messages.YES
     }
@@ -1673,8 +1677,10 @@ class DirectAccessDeviceProvisionerTest {
     StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
     testUsagePromptBeforeReservingDevice(
       null,
-      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your Google Cloud project has billing enabled, this session may incur billed usage.",
-      "You have another device streaming session. Devices are reserved for 15 minutes. Unused minutes will be returned. If your Google Cloud project has billing enabled, this session may incur billed usage.",
+      "Devices are reserved for 15 minutes. Unused minutes will be returned. If your Google Cloud project has billing enabled, this session may incur billed usage.\n" +
+        "<a href=https://d.android.com/r/studio-ui/device-streaming/cloud-pricing>Learn more↗</a>",
+      "You have another device streaming session. Devices are reserved for 15 minutes. Unused minutes will be returned. If your Google Cloud project has billing enabled, this session may incur billed usage.\n" +
+        "<a href=https://d.android.com/r/studio-ui/device-streaming/cloud-pricing>Learn more↗</a>",
       CLOUD_SINGLE_DEVICE_DO_NOT_ASK,
       CLOUD_MULTI_DEVICE_DO_NOT_ASK,
     )

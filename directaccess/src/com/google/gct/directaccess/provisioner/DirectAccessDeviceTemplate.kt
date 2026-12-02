@@ -97,10 +97,9 @@ internal const val BLAZE_MULTI_DEVICE_DO_NOT_ASK = "device.streaming.blaze.multi
 internal const val CLOUD_SINGLE_DEVICE_DO_NOT_ASK = "device.streaming.cloud.single.device.do.not.ask"
 internal const val CLOUD_MULTI_DEVICE_DO_NOT_ASK = "device.streaming.cloud.multi.device.do.not.ask"
 
-private const val BLAZE_PRICE_LINK = "https://d.android.com/r/studio-ui/device-streaming/pricing"
+internal const val BLAZE_PRICE_LINK = "https://d.android.com/r/studio-ui/device-streaming/pricing"
 private const val BLAZE_PRICE_LEARN_MORE_LINK = "<a href=$BLAZE_PRICE_LINK>Learn more↗</a>"
-// TODO(b/587099573): Update pricing link for Google Cloud branding.
-private const val CLOUD_PRICE_LINK = "https://d.android.com/r/studio-ui/device-streaming/pricing"
+internal const val CLOUD_PRICE_LINK = "https://d.android.com/r/studio-ui/device-streaming/cloud-pricing"
 private const val CLOUD_PRICE_LEARN_MORE_LINK = "<a href=$CLOUD_PRICE_LINK>Learn more↗</a>"
 
 class DirectAccessDeviceTemplate(

@@ -50,6 +50,8 @@ import com.google.gct.directaccess.CloudProjectEntry
 import com.google.gct.directaccess.DirectAccessService
 import com.google.gct.directaccess.analytics.DirectAccessUsageTracker
 import com.google.gct.directaccess.checkPermissions
+import com.google.gct.directaccess.provisioner.BLAZE_PRICE_LINK
+import com.google.gct.directaccess.provisioner.CLOUD_PRICE_LINK
 import com.google.gct.directaccess.provisioner.OemLabsAssetsRegistry
 import com.google.wireless.android.sdk.stats.DirectAccessUsageEvent
 import com.intellij.icons.AllIcons
@@ -178,7 +180,8 @@ class OemEulaContent(
     }
     Column(modifier = Modifier.padding(start = 3.dp)) {
       val plural = if (labs.size > 1) "s" else ""
-      val branding = if (StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) "Google Cloud" else "Firebase"
+      val isCloudBranding = StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()
+      val branding = if (isCloudBranding) "Google Cloud" else "Firebase"
       Text("Enable Partner OEM Device Labs", style = JewelTheme.typography.h2TextStyle, modifier = Modifier.padding(vertical = 10.dp))
       Text(
         "One or more of the selected devices is hosted by a Partner OEM Device Lab. An Owner or Editor of " +
@@ -246,8 +249,7 @@ class OemEulaContent(
           mapOf(
             contentId to
               InlineTextContent(Placeholder(width = 12.em, height = 1.2.em, placeholderVerticalAlign = PlaceholderVerticalAlign.TextTop)) {
-                // TODO(b/587099573): Update pricing link when DIRECT_ACCESS_CLOUD_BRANDING is enabled.
-                ExternalLink("Learn more", uri = "https://firebase.google.com/docs/test-lab/usage-quotas-pricing#device-streaming")
+                ExternalLink("Learn more", uri = if (isCloudBranding) CLOUD_PRICE_LINK else BLAZE_PRICE_LINK)
               }
           )
 
