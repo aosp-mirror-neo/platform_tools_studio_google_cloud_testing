@@ -41,6 +41,10 @@
     <notificationGroup id="Direct Access Sticky" displayType="STICKY_BALLOON" />
   </extensions>
 
+  <extensions defaultExtensionNs="com.google.gct.login">
+    <googleLoginFeature implementation="com.google.gct.directaccess.DeviceStreamingLoginFeature"/>
+  </extensions>
+
   <actions>
     <action id="SelectProjectAction" class="com.google.gct.directaccess.ui.actions.SelectProjectAction">
       <add-to-group group-id="Android.DeviceManager.TypeSpecificActions"/>
