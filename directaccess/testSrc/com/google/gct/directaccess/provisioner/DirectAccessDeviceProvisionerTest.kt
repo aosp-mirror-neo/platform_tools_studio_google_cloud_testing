@@ -92,7 +92,9 @@ import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationDisplayType
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ApplicationNamesInfo
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
 import com.intellij.openapi.ui.Messages
@@ -1767,6 +1769,20 @@ class DirectAccessDeviceProvisionerTest {
 
     val exception = assertFailsWith<DeviceActionException> { template.activationAction.activate() }
     assertThat(exception.message).contains("Android Device Streaming API is not enabled in project")
+  }
+
+  @Test
+  fun testDirectAccessCloudProjectManagerSetsStudioClientInfo() {
+    StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.overrideForTest(true, projectRule.disposable)
+    whenever(ApplicationManager.getApplication().getService(DirectAccessServiceSetup::class.java).fetchAccessToken())
+      .thenReturn("testToken")
+    val manager = DirectAccessCloudProjectManager(CloudProjectEntry("user", "project"), scope)
+
+    val reservation = manager.reservationManager.createReservation("model", "api")
+
+    assertThat(reservation.hasClientInfo()).isTrue()
+    assertThat(reservation.clientInfo.client).isEqualTo(ApplicationNamesInfo.getInstance().fullProductName)
+    assertThat(reservation.clientInfo.version).isEqualTo(ApplicationInfo.getInstance().strictVersion)
   }
 
   @Test

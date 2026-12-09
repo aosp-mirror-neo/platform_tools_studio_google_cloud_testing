@@ -20,12 +20,16 @@ import com.android.tools.idea.adblib.AdbLibApplicationService
 import com.android.tools.idea.concurrency.createChildScope
 import com.android.tools.idea.flags.StudioFlags
 import com.android.tools.idea.serverflags.DynamicServerFlagService
+import com.google.cloud.devicestreaming.v1.ClientInfo
+import com.google.cloud.devicestreaming.v1.clientInfo
 import com.google.gct.directaccess.DirectAccessPermissionStatus.Companion.checkDirectAccessPermission
 import com.google.gct.directaccess.provisioner.DeviceInfo
 import com.google.services.firebase.directaccess.client.DirectAccessConnectionManager
 import com.google.services.firebase.directaccess.client.DirectAccessReservationManager
 import com.google.services.firebase.directaccess.client.isActive
 import com.google.services.firebase.directaccess.client.isClosed
+import com.intellij.openapi.application.ApplicationInfo
+import com.intellij.openapi.application.ApplicationNamesInfo
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import io.grpc.StatusRuntimeException
@@ -117,6 +121,7 @@ class DirectAccessCloudProjectManager(val cloudProject: CloudProjectEntry, priva
       scope.createChildScope(true),
       isDefaultApiEnabled,
       service<DirectAccessServiceSetup>().channel(isDefaultApiEnabled),
+      clientInfo = createStudioClientInfo(),
     ) {
       service<DirectAccessServiceSetup>().fetchAccessToken()
     }
@@ -227,6 +232,11 @@ class DirectAccessCloudProjectManager(val cloudProject: CloudProjectEntry, priva
     }
     scope.cancel()
   }
+}
+
+private fun createStudioClientInfo(): ClientInfo = clientInfo {
+  client = ApplicationNamesInfo.getInstance().fullProductName
+  version = ApplicationInfo.getInstance().strictVersion
 }
 
 private fun Flag<Boolean>.getLatest(): Boolean {
