@@ -1036,9 +1036,11 @@ class DirectAccessDeviceProvisionerTest {
 
     // Notifications added to a device panel persist while RDW is hidden, so re-showing RDW must not add the banner again.
     repeat(3) {
-      fakeToolWindow.hide()
-      fakeToolWindow.show()
-      runInEdtAndWait { PlatformTestUtil.dispatchAllEventsInIdeEventQueue() }
+      runInEdtAndWait {
+        fakeToolWindow.hide()
+        fakeToolWindow.show()
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+      }
     }
 
     assertThat(bannerNotifications.single()).isSameAs(banner)
