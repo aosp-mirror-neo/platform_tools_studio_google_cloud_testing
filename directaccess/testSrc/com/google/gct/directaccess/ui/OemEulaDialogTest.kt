@@ -16,6 +16,8 @@
 package com.google.gct.directaccess.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -27,8 +29,10 @@ import com.android.testutils.waitForCondition
 import com.android.tools.adtui.compose.utils.StudioComposeTestRule.Companion.createStudioComposeTestRule
 import com.android.tools.analytics.TestUsageTracker
 import com.android.tools.analytics.UsageTracker
+import com.android.tools.idea.flags.StudioFlags
 import com.android.tools.idea.testing.HeadlessTaskSupportRule
 import com.android.tools.idea.testing.disposable
+import com.android.tools.idea.testing.flags.overrideForTest
 import com.google.common.truth.Truth.assertThat
 import com.google.gct.directaccess.CloudClientService
 import com.google.gct.directaccess.CloudProjectEntry
@@ -338,4 +342,52 @@ class OemEulaDialogTest {
       composeRule.waitUntilExactlyOneExists(hasContentDescription("Lab inaccessible"))
       composeRule.waitUntilExactlyOneExists(hasText("Select a project before adding OEM Lab devices."))
     }
+
+  @Test
+  fun testBrandingWhenCloudBrandingDisabled() {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(false, projectRule.disposable)
+    var openedUri: String? = null
+    val uriHandler =
+      object : UriHandler {
+        override fun openUri(uri: String) {
+          openedUri = uri
+        }
+      }
+    val content = OemEulaContent(listOf("myLab"), projectRule.disposable, projectRule.project) { true }
+    composeRule.setContent {
+      CompositionLocalProvider(LocalComponent provides mock(), LocalUriHandler provides uriHandler) { content.ComposeContent() }
+    }
+    composeRule
+      .onNodeWithText(
+        "One or more of the selected devices is hosted by a Partner OEM Device Lab. An Owner or Editor of " +
+          "your Firebase project needs to enable the partner device lab in Google Cloud Console."
+      )
+      .assertExists()
+    composeRule.onNodeWithText("Learn more").performClick()
+    assertThat(openedUri).isEqualTo("https://d.android.com/r/studio-ui/device-streaming/pricing")
+  }
+
+  @Test
+  fun testBrandingWhenCloudBrandingEnabled() {
+    StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.overrideForTest(true, projectRule.disposable)
+    var openedUri: String? = null
+    val uriHandler =
+      object : UriHandler {
+        override fun openUri(uri: String) {
+          openedUri = uri
+        }
+      }
+    val content = OemEulaContent(listOf("myLab"), projectRule.disposable, projectRule.project) { true }
+    composeRule.setContent {
+      CompositionLocalProvider(LocalComponent provides mock(), LocalUriHandler provides uriHandler) { content.ComposeContent() }
+    }
+    composeRule
+      .onNodeWithText(
+        "One or more of the selected devices is hosted by a Partner OEM Device Lab. An Owner or Editor of " +
+          "your Google Cloud project needs to enable the partner device lab in Google Cloud Console."
+      )
+      .assertExists()
+    composeRule.onNodeWithText("Learn more").performClick()
+    assertThat(openedUri).isEqualTo("https://d.android.com/r/studio-ui/device-streaming/cloud-pricing")
+  }
 }

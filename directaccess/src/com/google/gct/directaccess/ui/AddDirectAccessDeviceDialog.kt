@@ -73,6 +73,9 @@ import com.google.gct.directaccess.provisioner.DirectAccessDeviceProfile
 import com.google.services.firebase.insights.config.capitalize
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.ui.JBColor
@@ -81,12 +84,14 @@ import java.text.Collator
 import javax.swing.Action
 import javax.swing.JComponent
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.jetbrains.jewel.bridge.icon.fromPlatformIcon
+import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.Orientation
 import org.jetbrains.jewel.ui.component.Checkbox
@@ -95,6 +100,9 @@ import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.Divider
 import org.jetbrains.jewel.ui.component.ExternalLink
 import org.jetbrains.jewel.ui.component.Icon
+import org.jetbrains.jewel.ui.component.InfoText
+import org.jetbrains.jewel.ui.component.InlineInformationBanner
+import org.jetbrains.jewel.ui.component.Link
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.styling.ChipColors
@@ -102,6 +110,7 @@ import org.jetbrains.jewel.ui.component.styling.ChipMetrics
 import org.jetbrains.jewel.ui.component.styling.ChipStyle
 import org.jetbrains.jewel.ui.icon.IntelliJIconKey
 import org.jetbrains.jewel.ui.theme.chipStyle
+import org.jetbrains.jewel.ui.typography
 
 /** Tags with format "$prefix=$api" e.g. "preview=35" */
 private val tagPrefixList = listOf("preview", "deprecated")
@@ -179,7 +188,10 @@ class AddDirectAccessDeviceDialog(
       profiles = rows.map { profile -> profile to profile.isAlreadyPresent }.toMutableStateMap()
     }
     collectAction()
-    disposable.createCoroutineScope().launch { deviceSelectionListFlow.collect { collectAction() } }
+    // Collect on the EDT, so that refreshes don't race with the user changing the selection.
+    disposable.createCoroutineScope(Dispatchers.EDT + ModalityState.any().asContextElement()).launch {
+      deviceSelectionListFlow.collect { collectAction() }
+    }
   }
 
   private val filterState by mutableStateOf(RemoteDeviceFilterState())
@@ -213,8 +225,13 @@ class AddDirectAccessDeviceDialog(
 
   @Composable
   private fun ButtonBar() {
-    Row(modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+      modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
       Spacer(Modifier.weight(1f))
+      SelectionSummary()
       OutlinedButton(onClick = { close(CANCEL_EXIT_CODE) }) { Text("Cancel") }
       DefaultButton(
         onClick = {
@@ -225,6 +242,31 @@ class AddDirectAccessDeviceDialog(
       ) {
         Text("Confirm")
       }
+    }
+  }
+
+  /**
+   * The number of selected devices and, if some of them are hidden by the filters, how many, with a link to show only the selected devices.
+   */
+  @Composable
+  private fun SelectionSummary() {
+    val selected = rows.filter { profiles[it] == true }
+    val hiddenCount = if (filterState.isShowingSelected) 0 else selected.count { !filterState.apply(it) }
+    val selectedText =
+      when (selected.size) {
+        0 -> "No devices selected"
+        1 -> "1 device selected"
+        else -> "${selected.size} devices selected"
+      }
+    if (hiddenCount > 0) {
+      InfoText("$selectedText · $hiddenCount hidden")
+      Link(
+        "Show selected",
+        onClick = { filterState.showSelected(selected.mapTo(mutableSetOf()) { it.key }) },
+        textStyle = JewelTheme.typography.medium,
+      )
+    } else {
+      InfoText(selectedText)
     }
   }
 
@@ -351,8 +393,20 @@ class AddDirectAccessDeviceDialog(
         },
         filterContent = { RemoteDeviceFilters(rows, filterState) },
         filterState = filterState,
+        searchEnabled = !filterState.isShowingSelected,
+        banner = { if (filterState.isShowingSelected) ShowingSelectedBanner() },
       )
     }
+  }
+
+  @OptIn(ExperimentalJewelApi::class)
+  @Composable
+  private fun ShowingSelectedBanner() {
+    InlineInformationBanner(
+      text = "Showing only selected devices",
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+      linkActions = { action("Re-enable filters", filterState::reenableFilters) },
+    )
   }
 }
 
@@ -364,7 +418,25 @@ internal class RemoteDeviceFilterState : DeviceFilterState<DirectAccessDevicePro
   val manufacturerFilter = SetFilterState(Manufacturer)
   override val textFilter = RemoteDeviceTextFilter()
 
-  override fun apply(row: DirectAccessDeviceProfile): Boolean = super.apply(row) && labFilter.apply(row) && manufacturerFilter.apply(row)
+  /**
+   * When not null, only the devices with these keys are shown, regardless of the other filters. The other filters keep their values, so
+   * they apply again once this is cleared.
+   */
+  private var shownKeys: Set<String>? by mutableStateOf(null)
+
+  val isShowingSelected: Boolean
+    get() = shownKeys != null
+
+  fun showSelected(keys: Set<String>) {
+    shownKeys = keys
+  }
+
+  fun reenableFilters() {
+    shownKeys = null
+  }
+
+  override fun apply(row: DirectAccessDeviceProfile): Boolean =
+    shownKeys?.let { row.key in it } ?: (super.apply(row) && labFilter.apply(row) && manufacturerFilter.apply(row))
 }
 
 internal class RemoteDeviceTextFilter : TextFilterState<DirectAccessDeviceProfile>() {
@@ -378,9 +450,10 @@ internal class RemoteDeviceTextFilter : TextFilterState<DirectAccessDeviceProfil
 
 @Composable
 internal fun RemoteDeviceFilters(profiles: List<DirectAccessDeviceProfile>, filterState: RemoteDeviceFilterState) {
-  SingleSelectionRadioButtons(FormFactor.uniqueValuesOf(profiles), filterState.formFactorFilter)
-  SetFilter(Manufacturer.uniqueValuesOf(profiles), filterState.manufacturerFilter)
-  SetFilter(Lab.uniqueValuesOf(profiles), filterState.labFilter) { name ->
+  val enabled = !filterState.isShowingSelected
+  SingleSelectionRadioButtons(FormFactor.uniqueValuesOf(profiles), filterState.formFactorFilter, enabled)
+  SetFilter(Manufacturer.uniqueValuesOf(profiles), filterState.manufacturerFilter, enabled = enabled)
+  SetFilter(Lab.uniqueValuesOf(profiles), filterState.labFilter, enabled = enabled) { name ->
     Text(name)
     if (profiles.any { Lab.value(it) == name && it.accessStatus.isNotEmpty() }) {
       val branding = if (StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) "Google Cloud" else "Firebase"

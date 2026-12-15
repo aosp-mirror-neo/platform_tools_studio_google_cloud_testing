@@ -55,15 +55,22 @@ class DirectAccessService(val project: Project, val scope: CoroutineScope) : Dis
 
   /** A flow of devices with selected states. */
   val deviceSelectionListFlow =
-    MutableStateFlow(project.service<DirectAccessPersistentStateComponent>().deviceSelectionList.map { it.createDeviceSelection() })
+    MutableStateFlow(
+      if (project.isDefault) {
+        emptyList()
+      } else {
+        project.service<DirectAccessPersistentStateComponent>().deviceSelectionList.map { it.createDeviceSelection() }
+      }
+    )
   /** Connection to application message bus to listen to project closing events */
-  private val messageBusConnection: MessageBusConnection
+  private val messageBusConnection: MessageBusConnection?
   /** Tracks studio project closing */
   var isProjectClosing: Boolean = false
     private set
 
   @Synchronized
   fun selectCloudProject(cloudProject: String?) {
+    if (project.isDefault) return
     val cloudProjectEntry =
       when (cloudProject) {
         null,
@@ -79,6 +86,7 @@ class DirectAccessService(val project: Project, val scope: CoroutineScope) : Dis
 
   /** Selects default devices only once for each user project. */
   fun maybeApplyDefaultDevices() {
+    if (project.isDefault) return
     val state = project.service<DirectAccessPersistentStateComponent>().state
     if (state.defaultDeviceApplied) return
     state.defaultDeviceApplied = true
@@ -90,41 +98,46 @@ class DirectAccessService(val project: Project, val scope: CoroutineScope) : Dis
   }
 
   init {
-    scope.launch {
-      val loginService = service<GoogleLoginService>()
-      loginService.activeUserFlow.collect {
-        if (it?.isLoggedIn(LoginFeature.feature<FirebaseLoginFeature>()) == true) {
-          selectCloudProject(project.service<DirectAccessPersistentStateComponent>().selectedCloudProject)
-        } else {
-          selectCloudProject(null)
+    if (project.isDefault) {
+      messageBusConnection = null
+    } else {
+      scope.launch {
+        val loginService = service<GoogleLoginService>()
+        loginService.activeUserFlow.collect {
+          if (it?.isLoggedIn(LoginFeature.feature<FirebaseLoginFeature>()) == true) {
+            selectCloudProject(project.service<DirectAccessPersistentStateComponent>().selectedCloudProject)
+          } else {
+            selectCloudProject(null)
+          }
         }
       }
-    }
-    scope.launch {
-      deviceSelectionListFlow.collect { deviceSelectionList ->
-        project.service<DirectAccessPersistentStateComponent>().state.deviceSelectionList =
-          deviceSelectionList.map { it.toPersistentDeviceSelectionData() }.toMutableList()
+      scope.launch {
+        deviceSelectionListFlow.collect { deviceSelectionList ->
+          project.service<DirectAccessPersistentStateComponent>().state.deviceSelectionList =
+            deviceSelectionList.map { it.toPersistentDeviceSelectionData() }.toMutableList()
+        }
       }
-    }
 
-    messageBusConnection =
-      application.messageBus.connect(this).apply {
-        subscribe(
-          ProjectManager.TOPIC,
-          object : ProjectManagerListener {
-            override fun projectClosing(closingProject: Project) {
-              if (closingProject != project) return
-              // We don't close device connections from here since the devices might be connected in
-              // another studio project using the same ConnectionManager
-              isProjectClosing = true
-            }
-          },
-        )
-      }
+      messageBusConnection =
+        application.messageBus.connect(this).apply {
+          subscribe(
+            ProjectManager.TOPIC,
+            object : ProjectManagerListener {
+              override fun projectClosing(closingProject: Project) {
+                if (closingProject != project) return
+                // We don't close device connections from here since the devices might be connected in
+                // another studio project using the same ConnectionManager
+                isProjectClosing = true
+              }
+            },
+          )
+        }
+    }
   }
 
   override fun dispose() {
-    messageBusConnection.disconnect()
+    messageBusConnection?.disconnect()
+    if (project.isDefault) return
     selectCloudProject(null)
   }
 

@@ -15,16 +15,36 @@
  */
 package com.google.gct.directaccess.provisioner
 
+import com.android.adblib.ConnectedDevice
+import com.android.sdklib.deviceprovisioner.DeviceHandle
 import com.android.sdklib.deviceprovisioner.DeviceProvisionerPlugin
+import com.android.sdklib.deviceprovisioner.DeviceTemplate
 import com.android.tools.idea.deviceprovisioner.DeviceProvisionerFactory
 import com.android.tools.idea.flags.StudioFlags
 import com.intellij.openapi.project.Project
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class DirectAccessDeviceProvisionerFactory : DeviceProvisionerFactory {
   override val isEnabled: Boolean
     get() = StudioFlags.DIRECT_ACCESS.get()
 
   override fun create(coroutineScope: CoroutineScope, project: Project): DeviceProvisionerPlugin =
-    DirectAccessDeviceProvisionerPlugin(coroutineScope, project)
+    if (project.isDefault) {
+      // DeviceProvisionerFactory.isEnabled takes no Project and create() is non-null, so return a
+      // no-op plugin for DefaultProject instead of instantiating DirectAccessDeviceProvisionerPlugin.
+      NoOpDeviceProvisionerPlugin
+    } else {
+      DirectAccessDeviceProvisionerPlugin(coroutineScope, project)
+    }
+}
+
+private object NoOpDeviceProvisionerPlugin : DeviceProvisionerPlugin {
+  override val priority: Int = Int.MIN_VALUE
+  override val devices: StateFlow<List<DeviceHandle>> = MutableStateFlow(emptyList<DeviceHandle>()).asStateFlow()
+  override val templates: StateFlow<List<DeviceTemplate>> = MutableStateFlow(emptyList<DeviceTemplate>()).asStateFlow()
+
+  override suspend fun claim(device: ConnectedDevice): DeviceHandle? = null
 }

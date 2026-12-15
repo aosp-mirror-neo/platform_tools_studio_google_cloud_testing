@@ -71,8 +71,9 @@ class DirectAccessBannersManager(
               }
             }
           }
-          // Update banners from INCIDENT_URL.
-          if (StudioFlags.DIRECT_ACCESS_SHOW_OUTAGE_NOTIFICATIONS.get()) {
+          // Update banners from incidentUrl. Outage notifications come from the Firebase Test Lab
+          // status dashboard, so disable them under the Google Cloud branding.
+          if (StudioFlags.DIRECT_ACCESS_SHOW_OUTAGE_NOTIFICATIONS.get() && !StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()) {
             launch {
               while (coroutineContext.isActive) {
                 try {

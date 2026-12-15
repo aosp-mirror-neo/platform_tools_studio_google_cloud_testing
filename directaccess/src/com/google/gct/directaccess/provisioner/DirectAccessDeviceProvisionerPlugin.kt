@@ -115,22 +115,7 @@ class DirectAccessDeviceProvisionerPlugin(private val scope: CoroutineScope, pri
         get() = devices.value.filterIsInstance<DirectAccessDeviceHandle>().filter { it.state is DeviceState.Connected }
 
       override fun canLogout(): Boolean {
-        val (title, message) =
-          when (deviceList.size) {
-            0 -> return true
-            1 -> {
-              Pair(
-                "Firebase ${deviceList[0].sourceTemplate.properties.title} is connected",
-                "Return and erase the device to end the session?\nActive sessions consume quota after Android Studio is closed.",
-              )
-            }
-            else -> {
-              Pair(
-                "Firebase devices connected",
-                "Return and erase the devices to end the session?\nActive sessions consume quota after Android Studio is closed.",
-              )
-            }
-          }
+        val (title, message) = deviceList.takeIf { it.isNotEmpty() }?.let(::getLogoutDialogTitleAndMessage) ?: return true
         return Messages.showYesNoDialog(project, message, title, null) == Messages.YES
       }
 
@@ -144,6 +129,26 @@ class DirectAccessDeviceProvisionerPlugin(private val scope: CoroutineScope, pri
         }
       }
     }
+
+  @VisibleForTesting
+  internal fun getLogoutDialogTitleAndMessage(deviceList: List<DirectAccessDeviceHandle>): Pair<String, String> {
+    require(deviceList.isNotEmpty())
+    val isCloudBranding = StudioFlags.DIRECT_ACCESS_CLOUD_BRANDING.get()
+    val branding = if (isCloudBranding) "Google Cloud" else "Firebase"
+    return if (deviceList.size == 1) {
+      val deviceTitle = deviceList[0].sourceTemplate.properties.title
+      val singleTitle = if (isCloudBranding) "$deviceTitle on $branding is connected" else "$branding $deviceTitle is connected"
+      Pair(
+        singleTitle,
+        "Return and erase the device to end the session?\nActive sessions consume quota after Android Studio is closed.",
+      )
+    } else {
+      Pair(
+        "$branding devices connected",
+        "Return and erase the devices to end the session?\nActive sessions consume quota after Android Studio is closed.",
+      )
+    }
+  }
 
   init {
     Disposer.register(project.service<DeviceProvisionerService>(), this)
