@@ -27,14 +27,17 @@ import com.google.gct.directaccess.DirectAccessDeprecationState
 import com.google.gct.directaccess.provisioner.DirectAccessBannersManager
 import com.google.gct.directaccess.provisioner.FETCH_INTERVAL_MILLIS
 import com.google.gct.directaccess.provisioner.serviceKey
+import com.intellij.openapi.application.EDT
 import com.intellij.testFramework.ProjectRule
 import com.intellij.testFramework.replaceService
 import com.intellij.util.application
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
 import org.mockito.kotlin.doReturn
@@ -99,30 +102,31 @@ class DirectAccessBannersManagerTest {
   fun enablesSingleBanner() = runTest {
     val bannersManager = createBannersManager(backgroundScope, "[$ignoredIncident, $incident1]")
     yieldUntil { bannersManager.banners.value.size == 1 }
-    assertThat(bannersManager.banners.value.first().text).contains("Firebase Test Lab is experiencing elevated retry rate and error rate.")
+    val banner = withContext(Dispatchers.EDT) { bannersManager.banners.value.first().createPanel() }
+    assertThat(banner.text).contains("Firebase Test Lab is experiencing elevated retry rate and error rate.")
   }
 
   @Test
   fun enablesBanners() = runTest {
     val bannersManager = createBannersManager(backgroundScope, "[$incident1, $incident2]")
     yieldUntil { bannersManager.banners.value.size == 1 }
-    assertThat(bannersManager.banners.value.first().text).contains("There are 2 incidents affecting Device Streaming.")
+    val banner = withContext(Dispatchers.EDT) { bannersManager.banners.value.first().createPanel() }
+    assertThat(banner.text).contains("There are 2 incidents affecting Device Streaming.")
   }
 
   @Test
   fun outageInformationUpdated() = runTest {
     val bannersManager = createBannersManager(backgroundScope, "[$ignoredIncident, $incident1]")
     yieldUntil { bannersManager.banners.value.size == 1 }
-    assertThat(bannersManager.banners.value.first().text).contains("Firebase Test Lab is experiencing elevated retry rate and error rate.")
+    val firstBanner = bannersManager.banners.value.first()
+    assertThat(withContext(Dispatchers.EDT) { firstBanner.createPanel() }.text)
+      .contains("Firebase Test Lab is experiencing elevated retry rate and error rate.")
 
     outageJson.value = "[$ignoredIncident, $incident2]"
     delay(FETCH_INTERVAL_MILLIS.milliseconds)
-    yieldUntil {
-      bannersManager.banners.value
-        .firstOrNull()
-        ?.text
-        ?.contains("Firebase test lab is experiencing service disruptions due to issues in downstream services.") == true
-    }
+    yieldUntil { bannersManager.banners.value.firstOrNull().let { it != null && it != firstBanner } }
+    assertThat(withContext(Dispatchers.EDT) { bannersManager.banners.value.first().createPanel() }.text)
+      .contains("Firebase test lab is experiencing service disruptions due to issues in downstream services.")
   }
 
   @Test
@@ -156,7 +160,7 @@ class DirectAccessBannersManagerTest {
 
     assertThat(fetchCount).isEqualTo(0)
     assertThat(bannersManager.banners.value).hasSize(1)
-    val banner = bannersManager.banners.value.single()
+    val banner = withContext(Dispatchers.EDT) { bannersManager.banners.value.single().createPanel() }
     assertThat(banner).isInstanceOf(DirectAccessDeprecationBanner::class.java)
     assertThat(banner.text).contains("Service deprecated")
   }

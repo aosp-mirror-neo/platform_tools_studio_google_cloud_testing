@@ -15,13 +15,17 @@
  */
 package com.google.gct.directaccess.provisioner
 
+import com.android.annotations.concurrency.UiThread
+import com.android.tools.idea.deviceprovisioner.NotificationBanner
 import com.android.tools.idea.flags.StudioFlags
+import com.android.tools.idea.gservices.DevServicesDeprecationData
 import com.google.common.annotations.VisibleForTesting
 import com.google.gct.directaccess.DirectAccessDeprecationState
 import com.google.gct.directaccess.ui.DirectAccessDeprecationBanner
 import com.google.gct.directaccess.ui.DirectAccessIncidentBanner
 import com.google.gson.Gson
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -53,10 +57,10 @@ class DirectAccessBannersManager(
   outageJsonText: () -> String = { URL(incidentUrl).readText() },
 ) {
 
-  val banners = MutableStateFlow(listOf<EditorNotificationPanel>())
+  val banners = MutableStateFlow(listOf<NotificationBanner>())
   private val mutex = Mutex(false)
-  private var deprecationBanner: DirectAccessDeprecationBanner? = null
-  private var incidentBanner: DirectAccessIncidentBanner? = null
+  private var deprecationBanner: NotificationBanner? = null
+  private var incidentBanner: NotificationBanner? = null
 
   init {
     scope.launch {
@@ -66,7 +70,7 @@ class DirectAccessBannersManager(
           launch {
             service<DirectAccessDeprecationState>().serviceDeprecationData.collect { data ->
               mutex.withLock {
-                deprecationBanner = if (data.isSupported()) null else DirectAccessDeprecationBanner(project, data)
+                deprecationBanner = if (data.isSupported()) null else DeprecationBanner(project, data)
                 banners.value = listOfNotNull(deprecationBanner, incidentBanner.takeIf { !data.isUnsupported() })
               }
             }
@@ -82,7 +86,7 @@ class DirectAccessBannersManager(
                       json is JsonObject && json["service_key"]?.asString == serviceKey && !json.has("end")
                     }
                   mutex.withLock {
-                    incidentBanner = if (incidents.isEmpty()) null else DirectAccessIncidentBanner(incidents)
+                    incidentBanner = if (incidents.isEmpty()) null else IncidentBanner(incidents)
                     banners.value = listOfNotNull(deprecationBanner, incidentBanner)
                   }
                 } catch (e: IOException) {
@@ -101,5 +105,13 @@ class DirectAccessBannersManager(
         }
       }
     }
+  }
+
+  private data class DeprecationBanner(private val project: Project, private val data: DevServicesDeprecationData) : NotificationBanner {
+    @UiThread override fun createPanel(): EditorNotificationPanel = DirectAccessDeprecationBanner(project, data)
+  }
+
+  private data class IncidentBanner(private val incidents: List<JsonElement>) : NotificationBanner {
+    @UiThread override fun createPanel(): EditorNotificationPanel = DirectAccessIncidentBanner(incidents)
   }
 }

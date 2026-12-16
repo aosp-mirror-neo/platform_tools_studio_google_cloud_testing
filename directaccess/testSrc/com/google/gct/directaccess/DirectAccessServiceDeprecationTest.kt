@@ -158,8 +158,11 @@ class DirectAccessServiceDeprecationTest {
     val banners = plugin.getNotificationBanners()
 
     // Get the first non-empty value
-    val banner = banners.first { it.isNotEmpty() }.first()
-    withContext(Dispatchers.EDT) { PlatformTestUtil.dispatchAllEventsInIdeEventQueue() }
+    val bannerFactory = banners.first { it.isNotEmpty() }.first()
+    val banner =
+      withContext(Dispatchers.EDT) {
+        bannerFactory.createPanel().also { PlatformTestUtil.dispatchAllEventsInIdeEventQueue() }
+      }
     assertThat(banner.text).isEqualTo("<html>${deprecationProto.description}</html>")
     assertThat(banner.background).isEqualTo(Banner.ERROR_BACKGROUND)
 
@@ -211,12 +214,12 @@ class DirectAccessServiceDeprecationTest {
     withContext(Dispatchers.EDT) { PlatformTestUtil.dispatchAllEventsInIdeEventQueue() }
 
     deprecationDataFlow.update { deprecationProto.copy(status = DevServicesDeprecationStatus.DEPRECATED) }
-    yieldUntil { banners.value.isNotEmpty() }
-    val banner = banners.first { it.isNotEmpty() }.first()
-    assertThat(banner.background).isEqualTo(Banner.WARNING_BACKGROUND)
+    val warningBanner = banners.first { it.isNotEmpty() }.first()
+    assertThat(withContext(Dispatchers.EDT) { warningBanner.createPanel() }.background).isEqualTo(Banner.WARNING_BACKGROUND)
 
     deprecationDataFlow.update { deprecationProto.copy(status = DevServicesDeprecationStatus.UNSUPPORTED) }
-    yieldUntil { banners.first { it.isNotEmpty() }.first().background == Banner.ERROR_BACKGROUND }
+    val errorBanner = banners.first { it.isNotEmpty() && it.first() != warningBanner }.first()
+    assertThat(withContext(Dispatchers.EDT) { errorBanner.createPanel() }.background).isEqualTo(Banner.ERROR_BACKGROUND)
   }
 
   @Test
@@ -286,7 +289,8 @@ class DirectAccessServiceDeprecationTest {
     templates.value = listOf(fakeTemplate)
     val banners = plugin.getNotificationBanners()
     // Get the first non-empty value
-    val banner = banners.first { it.isNotEmpty() }.first()
+    val bannerFactory = banners.first { it.isNotEmpty() }.first()
+    val banner = withContext(Dispatchers.EDT) { bannerFactory.createPanel() }
 
     assertThat(banner.isVisible).isTrue()
     assertThat(banner.background).isEqualTo(Banner.WARNING_BACKGROUND)
@@ -307,7 +311,8 @@ class DirectAccessServiceDeprecationTest {
     templates.value = listOf(fakeTemplate)
     val banners = plugin.getNotificationBanners()
     // Get the first non-empty value
-    val banner = banners.first { it.isNotEmpty() }.first()
+    val bannerFactory = banners.first { it.isNotEmpty() }.first()
+    val banner = withContext(Dispatchers.EDT) { bannerFactory.createPanel() }
 
     assertThat(banner.isVisible).isTrue()
     assertThat(banner.background).isEqualTo(Banner.WARNING_BACKGROUND)
