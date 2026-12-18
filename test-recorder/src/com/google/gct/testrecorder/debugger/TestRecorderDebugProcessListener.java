@@ -31,8 +31,12 @@ import static com.google.gct.testrecorder.event.TestRecorderEvent.WINDOW_CONTENT
 import static com.google.gct.testrecorder.util.GenerateTestHelperKt.NOTIFICATION_TITLE;
 
 import com.android.SdkConstants;
+import com.android.annotations.concurrency.UiThread;
+import com.android.annotations.concurrency.WorkerThread;
 import com.android.ddmlib.AndroidDebugBridge;
+import com.android.ddmlib.Client;
 import com.android.ddmlib.IDevice;
+import com.android.tools.idea.adb.AdbService;
 import com.android.tools.idea.execution.common.stats.RunStats;
 import com.android.tools.idea.run.activity.ActivityLocatorUtils;
 import com.android.tools.idea.run.activity.DefaultActivityLocator;
@@ -78,6 +82,7 @@ import com.intellij.xdebugger.XDebugSession;
 import com.intellij.xdebugger.XDebuggerManager;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
@@ -86,12 +91,16 @@ import org.jetbrains.android.dom.manifest.ActivityAlias;
 import org.jetbrains.android.dom.manifest.Application;
 import org.jetbrains.android.dom.manifest.Manifest;
 import org.jetbrains.android.facet.AndroidFacet;
-import org.jetbrains.android.sdk.AndroidSdkUtils;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 public class TestRecorderDebugProcessListener implements DebugProcessListener {
 
   private static final Logger LOGGER = Logger.getInstance(TestRecorderDebugProcessListener.class);
+  private static final String DETACHED_DIALOG_TITLE = "Test Recorder has detached from the device VM";
+  private static final String INITIAL_RECONNECT_MESSAGE =
+    "Test Recorder stopped recording your actions because it has detached from the device VM.\n" +
+    "Please fix the connection and click Resume to continue.";
 
   // A replacement press back breakpoint descriptor as a workaround for emulators with API 28+ that cannot reliably handle,
   // i.e., without occasionally freezing, the regular PRESS_BACK breakpoint.
@@ -105,7 +114,7 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
   private final Project myProject;
   private final ExecutionEnvironment myEnvironment;
   private final boolean myIsRecordingTest;
-  private IDevice myDevice;
+  private volatile IDevice myDevice;
   private final String myPackageName;
   private volatile DebuggerSession myDebuggerSession;
   private volatile RecordingDialog myRecordingDialog;
@@ -264,8 +273,8 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
 
   @Override
   public void processDetached(DebugProcess process, boolean closedByUser) {
-    if (myRecordingDialog != null && myRecordingDialog.isShowing()) {
-      // Since the recoding dialog is still up, the process has detached accidentally, so try to restart debugging.
+    if (isRecordingDialogActive()) {
+      // Since the recording dialog is still up, the process has detached accidentally, so try to restart debugging.
       promptToRestartDebugging();
     }
   }
@@ -341,50 +350,91 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
   }
 
   private void promptToRestartDebugging() {
-    // Do NOT use ApplicationManager.getApplication().invokeLater(...) here
-    // as the prompt dialog will not show up until the main dialog is closed.
-    SwingUtilities.invokeLater(new Runnable() {
-      @Override
-      public void run() {
-        String title = "Test Recorder has detached from the device VM";
-        if (isDeviceConnected()) {
-          // The device is still connected, so the app might have crashed or some other VM issue happened, and thus,
-          // it is impossible to reconnect.
-          Messages.showMessageDialog(myRecordingDialog.getRootPane(),
-                                     "Test Recorder stopped recording your actions because the app stopped.", title, null);
-          return;
-        }
-
-        String message = "Test Recorder stopped recording your actions because it has detached from the device VM.\n" +
-                         "Please fix the connection and click Resume to continue.";
-        // Keep trying until a successful reconnection or the user explicitly stops attempting to reconnect.
-        while (message != null) {
-          myDebuggerSession = null;
-          if (myRecordingDialog != null) {
-            myRecordingDialog.setDebuggerSession(null);
-          }
-
-          boolean shouldResume =
-            MessageDialogBuilder.yesNo(title, message).yesText("Resume").noText("Stop").icon(null).ask(myRecordingDialog.getRootPane());
-
-          message = null;
-          if (shouldResume) {
-            try {
-              restartDebugging();
-            }
-            catch (Exception e) {
-              message = "Could not reattach the debugger: " + e.getMessage();
-            }
-          }
-        }
+    ApplicationManager.getApplication().executeOnPooledThread(() -> {
+      boolean deviceConnected = isDeviceConnected();
+      // Do NOT use ApplicationManager.getApplication().invokeLater(...) here
+      // as the prompt dialog will not show up until the main dialog is closed.
+      if (deviceConnected) {
+        SwingUtilities.invokeLater(this::showAppStoppedDialog);
+      }
+      else {
+        SwingUtilities.invokeLater(() -> showReconnectPrompt(INITIAL_RECONNECT_MESSAGE));
       }
     });
   }
 
-  private void restartDebugging() throws ExecutionException {
-    reconnectToDevice();
+  @UiThread
+  private void showAppStoppedDialog() {
+    RecordingDialog dialog = myRecordingDialog;
+    if (!isRecordingDialogActive(dialog)) {
+      return;
+    }
+    // The device is still connected, so the app might have crashed or some other VM issue happened, and thus,
+    // it is impossible to reconnect.
+    Messages.showMessageDialog(dialog.getRootPane(),
+                               "Test Recorder stopped recording your actions because the app stopped.", DETACHED_DIALOG_TITLE, null);
+  }
 
-    String debugPort = Integer.toString(myDevice.getClient(myPackageName).getDebuggerListenPort());
+  @UiThread
+  private void showReconnectPrompt(String message) {
+    RecordingDialog dialog = myRecordingDialog;
+    if (!isRecordingDialogActive(dialog)) {
+      return;
+    }
+
+    myDebuggerSession = null;
+    dialog.setDebuggerSession(null);
+
+    boolean shouldResume =
+      MessageDialogBuilder.yesNo(DETACHED_DIALOG_TITLE, message).yesText("Resume").noText("Stop").icon(null).ask(dialog.getRootPane());
+    if (shouldResume) {
+      ApplicationManager.getApplication().executeOnPooledThread(this::reconnectAndRestartDebugging);
+    }
+  }
+
+  @WorkerThread
+  private void reconnectAndRestartDebugging() {
+    try {
+      String debugPort = reconnectAndFindDebugPort();
+      SwingUtilities.invokeLater(() -> attachDebuggerAndStartSession(debugPort));
+    }
+    catch (ProcessCanceledException e) {
+      throw e;
+    }
+    catch (Exception e) {
+      String retryMessage = "Could not reattach the debugger: " + e.getMessage();
+      SwingUtilities.invokeLater(() -> showReconnectPrompt(retryMessage));
+    }
+  }
+
+  @WorkerThread
+  private String reconnectAndFindDebugPort() {
+    reconnectToDevice();
+    Client client = myDevice.getClient(myPackageName);
+    if (client == null) {
+      throw new RuntimeException("Could not find the app process to reconnect to!");
+    }
+    return Integer.toString(client.getDebuggerListenPort());
+  }
+
+  @UiThread
+  private void attachDebuggerAndStartSession(String debugPort) {
+    if (!isRecordingDialogActive()) {
+      return;
+    }
+    try {
+      restartDebugging(debugPort);
+    }
+    catch (ProcessCanceledException e) {
+      throw e;
+    }
+    catch (Exception e) {
+      showReconnectPrompt("Could not reattach the debugger: " + e.getMessage());
+    }
+  }
+
+  @UiThread
+  private void restartDebugging(String debugPort) throws ExecutionException {
     RemoteConnection connection = new RemoteConnection(true, "localhost", debugPort, false);
 
     RunProfileState state = new RunProfileState() {
@@ -479,8 +529,33 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
     }
   }
 
+  private boolean isRecordingDialogActive() {
+    return isRecordingDialogActive(myRecordingDialog);
+  }
+
+  private boolean isRecordingDialogActive(@Nullable RecordingDialog dialog) {
+    return !myProject.isDisposed() && dialog != null && dialog.isShowing();
+  }
+
+  @WorkerThread
+  @Nullable
+  private AndroidDebugBridge getDebugBridge() {
+    try {
+      return AdbService.getInstance().getDebugBridge(myProject).get();
+    }
+    catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return null;
+    }
+    catch (java.util.concurrent.ExecutionException | CancellationException e) {
+      LOGGER.warn("Could not obtain the debug bridge", e);
+      return null;
+    }
+  }
+
+  @WorkerThread
   private void reconnectToDevice() {
-    AndroidDebugBridge debugBridge = AndroidSdkUtils.getDebugBridge(myProject);
+    AndroidDebugBridge debugBridge = getDebugBridge();
     if (debugBridge == null) {
       throw new RuntimeException("Could not obtain the debug bridge!");
     }
@@ -495,8 +570,9 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
     throw new RuntimeException("Could not find the original device to reconnect to!");
   }
 
+  @WorkerThread
   private boolean isDeviceConnected() {
-    AndroidDebugBridge debugBridge = AndroidSdkUtils.getDebugBridge(myProject);
+    AndroidDebugBridge debugBridge = getDebugBridge();
     if (debugBridge != null) {
       for (IDevice device : debugBridge.getDevices()) {
         if (myDevice.getSerialNumber().equals(device.getSerialNumber())) {
