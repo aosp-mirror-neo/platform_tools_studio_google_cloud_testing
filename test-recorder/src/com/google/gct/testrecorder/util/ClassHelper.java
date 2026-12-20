@@ -16,6 +16,7 @@
 package com.google.gct.testrecorder.util;
 
 import com.android.tools.lint.helpers.DefaultJavaEvaluator;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.IndexNotReadyException;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.JavaPsiFacade;
@@ -29,13 +30,14 @@ public class ClassHelper {
    * For example, for a class foo.bar.Foo.Bar it returns foo.bar.Foo$Bar.
    */
   public static String getInternalName(Project project, String className) {
-    PsiClass psiClass = getPsiClass(project, className);
-    if (psiClass != null) {
-      DefaultJavaEvaluator evaluator = new DefaultJavaEvaluator(project, null);
-      String internalName = evaluator.getInternalName(psiClass);
-      if (internalName != null) {
-        return internalName.replace('/', '.');
-      }
+    // Looking up and inspecting the PsiClass requires read access, which callers are not guaranteed to hold. For example,
+    // the Robo script is saved from the EDT, which does not hold the write-intent lock implicitly (b/567626042).
+    String internalName = ReadAction.computeBlocking(() -> {
+      PsiClass psiClass = getPsiClass(project, className);
+      return psiClass == null ? null : new DefaultJavaEvaluator(project, null).getInternalName(psiClass);
+    });
+    if (internalName != null) {
+      return internalName.replace('/', '.');
     }
 
     // If the PsiClass was not found or its internal name was not obtained, apply a simple heuristic.
