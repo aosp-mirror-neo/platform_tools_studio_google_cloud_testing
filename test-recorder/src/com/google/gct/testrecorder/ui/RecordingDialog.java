@@ -89,6 +89,7 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Insets;
 import java.awt.image.BufferedImage;
+import java.io.File;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -603,22 +604,19 @@ public class RecordingDialog extends DialogWrapper implements TestRecorderEventL
       myCountDownLatch.countDown();
     }
     else {
-      FileSaverDescriptor descriptor = new FileSaverDescriptor("Save Robo Script", "Save Robo script to a file", "json");
-      FileSaverDialogImpl fileSaverDialog = new FileSaverDialogImpl(descriptor, myProject);
-      VirtualFileWrapper fileWrapper =
-        fileSaverDialog.save((VirtualFile)null, StringHelper.getClassName(myLaunchedActivityName) + "_robo_script");
+      File roboScriptFile = chooseRoboScriptFile();
 
-      if (fileWrapper != null) {
+      if (roboScriptFile != null) {
         try {
-          FileUtils.write(fileWrapper.getFile(), getJsonForActions(myProject, getAllModelActions()));
+          FileUtils.write(roboScriptFile, getJsonForActions(myProject, getAllModelActions()));
         }
         catch (Exception ex) {
           String message = StringUtil.isEmpty(ex.getMessage()) ? "Unknown error" : ex.getMessage();
           Messages.showMessageDialog(myRootPanel, message, "Could not save Robo script to a file", null);
+          // Keep the dialog open: closing it would discard the recording, which the user can still save to another location.
+          return;
         }
-      }
 
-      if (fileSaverDialog.isOK()) {
         UsageTracker.log(UsageTrackerUtils.withProjectId(
           AndroidStudioEvent.newBuilder()
             .setCategory(AndroidStudioEvent.EventCategory.TEST_RECORDER)
@@ -628,6 +626,21 @@ public class RecordingDialog extends DialogWrapper implements TestRecorderEventL
         myCountDownLatch.countDown();
       }
     }
+  }
+
+  /**
+   * Asks the user where to save the Robo script.
+   *
+   * @return the chosen file, or {@code null} if the user cancelled
+   */
+  @VisibleForTesting
+  @Nullable
+  File chooseRoboScriptFile() {
+    FileSaverDescriptor descriptor = new FileSaverDescriptor("Save Robo Script", "Save Robo script to a file", "json");
+    FileSaverDialogImpl fileSaverDialog = new FileSaverDialogImpl(descriptor, myProject);
+    VirtualFileWrapper fileWrapper =
+      fileSaverDialog.save((VirtualFile)null, StringHelper.getClassName(myLaunchedActivityName) + "_robo_script");
+    return fileWrapper == null ? null : fileWrapper.getFile();
   }
 
   private void exitAssertionMode(boolean shouldAddAssertion) {

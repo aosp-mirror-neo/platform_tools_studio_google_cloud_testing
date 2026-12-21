@@ -109,6 +109,8 @@ iml_module(
         "//tools/adt/idea/.idea/libraries:mockito-kotlin",
         "@intellij//:intellij.java.debugger",
         "@intellij//:intellij.java.debugger.impl",
+        "//tools/adt/idea/.idea/libraries:studio-analytics-proto",
+        "//tools/analytics-library/tracker:analytics-tracker",
     ],
     test_resources = ["testResources"],
     test_srcs = ["testSrc"],
