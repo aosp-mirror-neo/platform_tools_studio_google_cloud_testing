@@ -231,7 +231,8 @@ public class TestClassNameInputDialog extends DialogWrapper {
       .filter((it) -> it.isApplicable(projectSystem))
       .findFirst().orElse(null);
     if (token != null) {
-      return token.supportsKotlin(projectSystem, myTestClassModule);
+      return ApplicationManager.getApplication().runReadAction(
+        (Computable<Boolean>) () -> token.supportsKotlin(projectSystem, myTestClassModule));
     }
     return false;
   }
@@ -241,12 +242,14 @@ public class TestClassNameInputDialog extends DialogWrapper {
     VirtualFile testFileParent = getOrCreateSubdirectoryOnEDT(myTestSourceDirectory, activityNameFragments, false);
 
     String activityTestNameBase = activityNameFragments[activityNameFragments.length - 1] + "Test";
-    myTestClassParent = PsiManager.getInstance(myProject).findDirectory(testFileParent);
-    myClassName = activityTestNameBase;
-    int counter = 2;
-    while (doesClassExist()) {
-      myClassName = activityTestNameBase + counter++;
-    }
+    ApplicationManager.getApplication().runReadAction(() -> {
+      myTestClassParent = PsiManager.getInstance(myProject).findDirectory(testFileParent);
+      myClassName = activityTestNameBase;
+      int counter = 2;
+      while (doesClassExist()) {
+        myClassName = activityTestNameBase + counter++;
+      }
+    });
 
     myClassNameField.setText(myClassName);
     myClassNameField.setBorder(BorderFactory.createCompoundBorder(
@@ -534,7 +537,9 @@ public class TestClassNameInputDialog extends DialogWrapper {
   }
 
   private void updateOKButton() {
-    setOKActionEnabled(PsiNameHelper.getInstance(myProject).isIdentifier(myClassName));
+    boolean isValidIdentifier = ApplicationManager.getApplication().runReadAction(
+      (Computable<Boolean>) () -> PsiNameHelper.getInstance(myProject).isIdentifier(myClassName));
+    setOKActionEnabled(isValidIdentifier);
   }
 
   public PsiClass getTestClass() {
