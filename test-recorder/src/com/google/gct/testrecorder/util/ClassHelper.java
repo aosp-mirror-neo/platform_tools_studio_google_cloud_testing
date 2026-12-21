@@ -31,7 +31,7 @@ public class ClassHelper {
    */
   public static String getInternalName(Project project, String className) {
     // Looking up and inspecting the PsiClass requires read access, which callers are not guaranteed to hold. For example,
-    // the Robo script is saved from the EDT, which does not hold the write-intent lock implicitly (b/567626042).
+    // the Robo script is written on a background thread, and the EDT does not hold the write-intent lock implicitly (b/567626042).
     String internalName = ReadAction.computeBlocking(() -> {
       PsiClass psiClass = getPsiClass(project, className);
       return psiClass == null ? null : new DefaultJavaEvaluator(project, null).getInternalName(psiClass);

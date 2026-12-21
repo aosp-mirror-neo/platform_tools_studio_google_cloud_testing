@@ -63,7 +63,7 @@ public class RecordingDialogRobustnessTest {
 
   @Test
   public void getJsonForActions_onEdtWithoutWriteIntentLock_matchesExpectedJson() {
-    // Regression test for b/567626042: RecordingDialog#doOKAction builds the Robo script on the EDT without holding a lock.
+    // Regression test for b/567626042: RecordingDialog#doOKAction used to build the Robo script on the EDT without holding a lock.
     Project project = myProjectRule.getProject();
     List<ElementAction> actions = ActionsCreator.createActions(1484950638081L);
 

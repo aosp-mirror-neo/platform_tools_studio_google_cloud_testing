@@ -35,6 +35,7 @@ import static com.google.gct.testrecorder.util.UiAutomatorNodeHelper.getViewGrou
 import static com.google.gct.testrecorder.util.UiAutomatorNodeHelper.isTextView;
 
 import com.android.annotations.VisibleForTesting;
+import com.android.annotations.concurrency.WorkerThread;
 import com.android.ddmlib.IDevice;
 import com.android.tools.analytics.UsageTracker;
 import com.android.tools.analytics.UsageTrackerUtils;
@@ -62,6 +63,7 @@ import com.intellij.ide.BrowserUtil;
 import com.intellij.openapi.fileChooser.FileSaverDescriptor;
 import com.intellij.openapi.fileChooser.ex.FileSaverDialogImpl;
 import com.intellij.openapi.module.Module;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
@@ -90,6 +92,7 @@ import java.awt.FlowLayout;
 import java.awt.Insets;
 import java.awt.image.BufferedImage;
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -607,8 +610,22 @@ public class RecordingDialog extends DialogWrapper implements TestRecorderEventL
       File roboScriptFile = chooseRoboScriptFile();
 
       if (roboScriptFile != null) {
+        // Take a snapshot of the actions on the UI thread, which owns the list model. Recorded events keep arriving while the script
+        // is written: a new action is not saved, and an update that is merged into the last action may or may not be.
+        List<ElementAction> actions = getAllModelActions();
         try {
-          FileUtils.write(roboScriptFile, getJsonForActions(myProject, getAllModelActions()));
+          // Looking up classes and writing the file can be slow, so keep them off the UI thread.
+          ProgressManager.getInstance().run(new Task.WithResult<Void, IOException>(myProject, myRootPanel, "Saving Robo Script", false) {
+            @Override
+            protected Void compute(@NotNull ProgressIndicator indicator) throws IOException {
+              writeRoboScript(roboScriptFile, actions);
+              return null;
+            }
+          });
+        }
+        catch (ProcessCanceledException ex) {
+          // The save was cancelled, for example because the project is closing. That is not an error to report.
+          throw ex;
         }
         catch (Exception ex) {
           String message = StringUtil.isEmpty(ex.getMessage()) ? "Unknown error" : ex.getMessage();
@@ -641,6 +658,17 @@ public class RecordingDialog extends DialogWrapper implements TestRecorderEventL
     VirtualFileWrapper fileWrapper =
       fileSaverDialog.save((VirtualFile)null, StringHelper.getClassName(myLaunchedActivityName) + "_robo_script");
     return fileWrapper == null ? null : fileWrapper.getFile();
+  }
+
+  /**
+   * Writes the Robo script for the given actions to the given file.
+   *
+   * <p>This looks up classes and does file I/O, so it must not run on the UI thread.
+   */
+  @VisibleForTesting
+  @WorkerThread
+  void writeRoboScript(File roboScriptFile, List<ElementAction> actions) throws IOException {
+    FileUtils.write(roboScriptFile, getJsonForActions(myProject, actions));
   }
 
   private void exitAssertionMode(boolean shouldAddAssertion) {

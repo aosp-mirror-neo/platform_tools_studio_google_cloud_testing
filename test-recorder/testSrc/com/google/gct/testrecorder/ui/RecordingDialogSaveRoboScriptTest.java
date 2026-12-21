@@ -16,6 +16,7 @@
 package com.google.gct.testrecorder.ui;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
 import com.android.ddmlib.IDevice;
@@ -24,19 +25,26 @@ import com.android.tools.analytics.LoggedUsage;
 import com.android.tools.analytics.TestUsageTracker;
 import com.android.tools.analytics.UsageTracker;
 import com.android.tools.idea.testing.AndroidProjectRule;
+import com.google.gct.testrecorder.event.ElementAction;
 import com.google.gct.testrecorder.event.ElementDescriptor;
 import com.google.gct.testrecorder.event.TestRecorderEvent;
 import com.google.wireless.android.sdk.stats.AndroidStudioEvent;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.ui.TestDialogManager;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.testFramework.EdtTestUtil;
 import com.intellij.util.ui.UIUtil;
+import java.awt.EventQueue;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import javax.swing.JRootPane;
 import org.jetbrains.android.facet.AndroidFacet;
@@ -63,6 +71,7 @@ public class RecordingDialogSaveRoboScriptTest {
 
   private final CountDownLatch myRecordingFinished = new CountDownLatch(1);
   private final List<String> myShownMessages = new ArrayList<>();
+  private final List<Boolean> myMessagesShownOnUiThread = new ArrayList<>();
   private TestUsageTracker myUsageTracker;
   private TestRecordingDialog myDialog;
 
@@ -72,6 +81,7 @@ public class RecordingDialogSaveRoboScriptTest {
     UsageTracker.setWriterForTest(myUsageTracker);
     TestDialogManager.setTestDialog(message -> {
       myShownMessages.add(message);
+      myMessagesShownOnUiThread.add(EventQueue.isDispatchThread());
       return Messages.OK;
     }, myProjectRule.getTestRootDisposable());
 
@@ -151,9 +161,110 @@ public class RecordingDialogSaveRoboScriptTest {
     assertThat(loggedTestRecorderEvents()).isEmpty();
   }
 
+  @Test
+  public void doOKAction_writesScriptOffUiThread() {
+    myDialog.setChosenFile(new File(myTemporaryFolder.getRoot(), "MainActivity_robo_script.json"));
+
+    pressOk();
+
+    assertThat(myDialog.getWrittenOnUiThread()).containsExactly(false);
+  }
+
+  @Test
+  public void doOKAction_whenActionRecordedWhileWriting_showsActionWithoutSavingIt() throws Exception {
+    File scriptFile = new File(myTemporaryFolder.getRoot(), "MainActivity_robo_script.json");
+    myDialog.setChosenFile(scriptFile);
+    TestRecorderEvent lateClick = new TestRecorderEvent(TestRecorderEvent.VIEW_CLICK, 1484950639081L);
+    lateClick.addElementDescriptor(new ElementDescriptor("android.widget.Button", -1, -1, -1, "com.example.app:id/late", "", "Late"));
+    AtomicInteger actionCountWhileWriting = new AtomicInteger();
+    myDialog.setBeforeWrite(() -> {
+      myDialog.onEvent(lateClick);
+      // The dialog adds the recorded action in a later EDT event, which the EDT can handle only if it is not busy writing the script.
+      UIUtil.invokeAndWaitIfNeeded(() -> actionCountWhileWriting.set(myDialog.getAllModelActions().size()));
+    });
+
+    pressOk();
+
+    assertThat(actionCountWhileWriting.get()).isEqualTo(2);
+    String script = Files.readString(scriptFile.toPath());
+    assertThat(script).contains(SAVED_ELEMENT);
+    assertThat(script).doesNotContain("com.example.app:id/late");
+  }
+
+  @Test
+  public void doOKAction_whenWritingThrowsIOException_showsErrorOnUiThreadAndKeepsDialogOpen() {
+    myDialog.setChosenFile(new File(myTemporaryFolder.getRoot(), "MainActivity_robo_script.json"));
+    myDialog.setBeforeWrite(() -> {
+      throw new IOException("No space left on device");
+    });
+
+    pressOk();
+
+    assertSavingFailedWith("No space left on device");
+  }
+
+  @Test
+  public void doOKAction_whenWritingThrowsUncheckedException_showsErrorOnUiThreadAndKeepsDialogOpen() {
+    myDialog.setChosenFile(new File(myTemporaryFolder.getRoot(), "MainActivity_robo_script.json"));
+    myDialog.setBeforeWrite(() -> {
+      throw new IllegalStateException("Cannot look up the class");
+    });
+
+    pressOk();
+
+    assertSavingFailedWith("Cannot look up the class");
+  }
+
+  @Test
+  public void doOKAction_whenWritingIsCancelled_keepsDialogOpenWithoutError() {
+    myDialog.setChosenFile(new File(myTemporaryFolder.getRoot(), "MainActivity_robo_script.json"));
+    myDialog.setBeforeWrite(() -> {
+      throw new ProcessCanceledException();
+    });
+
+    assertThrows(ProcessCanceledException.class, this::pressOk);
+
+    assertThat(myShownMessages).isEmpty();
+    assertThat(myDialog.isOK()).isFalse();
+    assertThat(myDialog.isDisposed()).isFalse();
+    assertThat(myRecordingFinished.getCount()).isEqualTo(1);
+    assertThat(loggedTestRecorderEvents()).isEmpty();
+  }
+
+  @Test
+  public void doOKAction_closesDialogAndLogsSaveOnlyAfterScriptIsWritten() {
+    myDialog.setChosenFile(new File(myTemporaryFolder.getRoot(), "MainActivity_robo_script.json"));
+    AtomicBoolean closedWhileWriting = new AtomicBoolean(true);
+    AtomicBoolean recordingFinishedWhileWriting = new AtomicBoolean(true);
+    AtomicInteger eventsLoggedWhileWriting = new AtomicInteger(-1);
+    myDialog.setBeforeWrite(() -> {
+      closedWhileWriting.set(myDialog.isOK());
+      recordingFinishedWhileWriting.set(myRecordingFinished.getCount() == 0);
+      eventsLoggedWhileWriting.set(loggedTestRecorderEvents().size());
+    });
+
+    pressOk();
+
+    assertThat(closedWhileWriting.get()).isFalse();
+    assertThat(recordingFinishedWhileWriting.get()).isFalse();
+    assertThat(eventsLoggedWhileWriting.get()).isEqualTo(0);
+    assertThat(myDialog.isOK()).isTrue();
+    assertThat(myRecordingFinished.getCount()).isEqualTo(0);
+    assertThat(loggedTestRecorderEvents()).containsExactly(AndroidStudioEvent.EventKind.TEST_RECORDER_SAVE_ROBO_SCRIPT);
+  }
+
   /** Presses OK the way the button of this modeless dialog does: on the EDT, without the write-intent lock. */
   private void pressOk() {
     EdtTestUtil.runInEdtAndWait(() -> myDialog.doOKAction(), false);
+  }
+
+  private void assertSavingFailedWith(String message) {
+    assertThat(myShownMessages).containsExactly(message);
+    assertThat(myMessagesShownOnUiThread).containsExactly(true);
+    assertThat(myDialog.isOK()).isFalse();
+    assertThat(myDialog.isDisposed()).isFalse();
+    assertThat(myRecordingFinished.getCount()).isEqualTo(1);
+    assertThat(loggedTestRecorderEvents()).isEmpty();
   }
 
   private List<AndroidStudioEvent.EventKind> loggedTestRecorderEvents() {
@@ -166,7 +277,14 @@ public class RecordingDialogSaveRoboScriptTest {
 
   /** A Robo script recording dialog that takes the file to save to from the test instead of asking the user. */
   private static class TestRecordingDialog extends RecordingDialog {
+    /** Code that the test runs on the thread that writes the Robo script, right before the script is written. */
+    interface BeforeWrite {
+      void run() throws IOException;
+    }
+
     @Nullable private File myChosenFile;
+    private volatile BeforeWrite myBeforeWrite = () -> {};
+    private final List<Boolean> myWrittenOnUiThread = new CopyOnWriteArrayList<>();
 
     TestRecordingDialog(AndroidFacet facet, CountDownLatch recordingFinished) {
       super(facet, mock(IDevice.class), "com.example.app", "com.example.app.MainActivity", false, recordingFinished);
@@ -176,10 +294,26 @@ public class RecordingDialogSaveRoboScriptTest {
       myChosenFile = chosenFile;
     }
 
+    void setBeforeWrite(BeforeWrite beforeWrite) {
+      myBeforeWrite = beforeWrite;
+    }
+
+    /** Returns, for each time the Robo script was written, whether that happened on the UI thread. */
+    List<Boolean> getWrittenOnUiThread() {
+      return myWrittenOnUiThread;
+    }
+
     @Override
     @Nullable
     File chooseRoboScriptFile() {
       return myChosenFile;
+    }
+
+    @Override
+    void writeRoboScript(File roboScriptFile, List<ElementAction> actions) throws IOException {
+      myWrittenOnUiThread.add(EventQueue.isDispatchThread());
+      myBeforeWrite.run();
+      super.writeRoboScript(roboScriptFile, actions);
     }
 
     @Override
