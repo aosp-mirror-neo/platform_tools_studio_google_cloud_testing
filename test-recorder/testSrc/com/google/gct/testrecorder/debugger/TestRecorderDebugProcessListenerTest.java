@@ -16,8 +16,13 @@
 package com.google.gct.testrecorder.debugger;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -31,14 +36,18 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.gct.testrecorder.ui.RecordingDialog;
+import com.google.gct.testrecorder.util.GenerateTestHelperKt;
 import com.intellij.debugger.DebuggerManager;
 import com.intellij.debugger.DebuggerManagerEx;
 import com.intellij.execution.ExecutionException;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.progress.EmptyProgressIndicator;
+import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.ui.TestDialogManager;
+import com.intellij.psi.PsiDirectory;
 import com.intellij.testFramework.ServiceContainerUtil;
 import com.intellij.util.ui.UIUtil;
 import java.io.File;
@@ -61,6 +70,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.MockedStatic;
 
 @RunWith(JUnit4.class)
 public class TestRecorderDebugProcessListenerTest {
@@ -305,6 +315,85 @@ public class TestRecorderDebugProcessListenerTest {
     assertThat(myBridgeLookupOnEdt).containsExactly(false, false);
     assertThat(myDialogOnEdt).containsExactly(true, true);
     assertThat(myDialogMessages.get(1)).contains("Could not find the original device to reconnect to!");
+  }
+
+  @Test
+  public void waitForRecordingAndGenerateTest_whenRoboScriptSaved_generatesNoTest() throws Exception {
+    TestRecorderDebugProcessListener listener = createRoboScriptListener();
+    when(myRecordingDialog.isOK()).thenReturn(true);
+
+    // If generateTest is called, the real one runs, as in production. For a Robo script it fails: the dialog has no test class name.
+    try (MockedStatic<GenerateTestHelperKt> generateTestHelper = mockStatic(GenerateTestHelperKt.class, CALLS_REAL_METHODS)) {
+      listener.waitForRecordingAndGenerateTest(new CountDownLatch(0), new EmptyProgressIndicator());
+
+      generateTestHelper.verifyNoInteractions();
+    }
+  }
+
+  @Test
+  public void waitForRecordingAndGenerateTest_whenRoboScriptRecordingCancelled_generatesNoTest() throws Exception {
+    TestRecorderDebugProcessListener listener = createRoboScriptListener();
+    when(myRecordingDialog.isOK()).thenReturn(false);
+
+    try (MockedStatic<GenerateTestHelperKt> generateTestHelper = mockStatic(GenerateTestHelperKt.class)) {
+      listener.waitForRecordingAndGenerateTest(new CountDownLatch(0), new EmptyProgressIndicator());
+
+      generateTestHelper.verifyNoInteractions();
+    }
+  }
+
+  @Test
+  public void waitForRecordingAndGenerateTest_whenEspressoTestAccepted_generatesTestFromDialogInput() throws Exception {
+    PsiDirectory testClassParent = mock(PsiDirectory.class);
+    ProgressIndicator indicator = new EmptyProgressIndicator();
+    when(myRecordingDialog.isOK()).thenReturn(true);
+    when(myRecordingDialog.getTestClassName()).thenReturn("MainActivityTest");
+    when(myRecordingDialog.getTestClassParent()).thenReturn(testClassParent);
+    when(myRecordingDialog.getSelectedLanguage()).thenReturn("Kotlin");
+
+    try (MockedStatic<GenerateTestHelperKt> generateTestHelper = mockStatic(GenerateTestHelperKt.class)) {
+      myListener.waitForRecordingAndGenerateTest(new CountDownLatch(0), indicator);
+
+      generateTestHelper.verify(() -> GenerateTestHelperKt.generateTest(
+        eq(myProject), eq("MainActivityTest"), eq(testClassParent), eq("Kotlin"), any(), any(), any(), any(), anyBoolean(), eq(indicator)));
+    }
+  }
+
+  @Test
+  public void waitForRecordingAndGenerateTest_whenEspressoRecordingCancelled_generatesNoTest() throws Exception {
+    when(myRecordingDialog.isOK()).thenReturn(false);
+
+    try (MockedStatic<GenerateTestHelperKt> generateTestHelper = mockStatic(GenerateTestHelperKt.class)) {
+      myListener.waitForRecordingAndGenerateTest(new CountDownLatch(0), new EmptyProgressIndicator());
+
+      generateTestHelper.verifyNoInteractions();
+    }
+  }
+
+  @Test
+  public void waitForRecordingAndGenerateTest_whenTestGenerationFails_reportsFailureToCaller() throws Exception {
+    IllegalStateException failure = new IllegalStateException("Could not create the test class");
+    when(myRecordingDialog.isOK()).thenReturn(true);
+
+    try (MockedStatic<GenerateTestHelperKt> generateTestHelper = mockStatic(GenerateTestHelperKt.class)) {
+      generateTestHelper.when(() -> GenerateTestHelperKt.generateTest(
+        any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any())).thenThrow(failure);
+
+      IllegalStateException thrown = assertThrows(
+        IllegalStateException.class,
+        () -> myListener.waitForRecordingAndGenerateTest(new CountDownLatch(0), new EmptyProgressIndicator()));
+
+      assertThat(thrown).isEqualTo(failure);
+    }
+  }
+
+  private TestRecorderDebugProcessListener createRoboScriptListener() throws Exception {
+    ExecutionEnvironment environment = mock(ExecutionEnvironment.class);
+    when(environment.getProject()).thenReturn(myProject);
+    TestRecorderDebugProcessListener listener = new TestRecorderDebugProcessListener(
+      AndroidFacet.getInstance(myProjectRule.getModule()), environment, myDevice, PACKAGE_NAME, false, null, null);
+    setRecordingDialog(listener, myRecordingDialog);
+    return listener;
   }
 
   private ListenableFuture<AndroidDebugBridge> recordBridgeLookup() {

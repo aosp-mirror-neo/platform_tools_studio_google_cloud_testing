@@ -31,6 +31,7 @@ import static com.google.gct.testrecorder.event.TestRecorderEvent.WINDOW_CONTENT
 import static com.google.gct.testrecorder.util.GenerateTestHelperKt.NOTIFICATION_TITLE;
 
 import com.android.SdkConstants;
+import com.android.annotations.VisibleForTesting;
 import com.android.annotations.concurrency.UiThread;
 import com.android.annotations.concurrency.WorkerThread;
 import com.android.ddmlib.AndroidDebugBridge;
@@ -204,24 +205,7 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
           public void run(@NotNull ProgressIndicator indicator) {
             NotificationsManager notificationsManager = NotificationsManager.getNotificationsManager();
             try {
-              // Wait for end of recording session or if progress is cancelled.
-              while (!latch.await(1, TimeUnit.SECONDS)) {
-                indicator.checkCanceled();
-              }
-              if (myRecordingDialog.isOK()) {
-                indicator.setText("Creating test file");
-                GenerateTestHelperKt.generateTest(
-                  myProject,
-                  myRecordingDialog.getTestClassName(),
-                  myRecordingDialog.getTestClassParent(),
-                  myRecordingDialog.getSelectedLanguage(),
-                  myFacet,
-                  myRecordingDialog.getRootPanel(),
-                  myRecordingDialog.getAllModelActions(),
-                  myRecordingDialog.getLaunchedActivityName(),
-                  myRecordingDialog.getWasEverPaused(),
-                  indicator);
-              }
+              waitForRecordingAndGenerateTest(latch, indicator);
             }
             catch (InterruptedException | ProcessCanceledException e) {
               notificationsManager.showNotification(
@@ -268,6 +252,32 @@ public class TestRecorderDebugProcessListener implements DebugProcessListener {
       for (BreakpointCommand breakpointCommand : myBreakpointCommands) {
         breakpointCommand.setEventListener(myRecordingDialog);
       }
+    }
+  }
+
+  /**
+   * Waits until the recording dialog is closed and then generates the Espresso test from the recorded actions, unless the recording was
+   * cancelled. Recording a Robo script generates no test: the recording dialog saves the Robo script itself.
+   */
+  @VisibleForTesting
+  void waitForRecordingAndGenerateTest(@NotNull CountDownLatch latch, @NotNull ProgressIndicator indicator) throws Exception {
+    // Wait for end of recording session or if progress is cancelled.
+    while (!latch.await(1, TimeUnit.SECONDS)) {
+      indicator.checkCanceled();
+    }
+    if (myIsRecordingTest && myRecordingDialog.isOK()) {
+      indicator.setText("Creating test file");
+      GenerateTestHelperKt.generateTest(
+        myProject,
+        myRecordingDialog.getTestClassName(),
+        myRecordingDialog.getTestClassParent(),
+        myRecordingDialog.getSelectedLanguage(),
+        myFacet,
+        myRecordingDialog.getRootPanel(),
+        myRecordingDialog.getAllModelActions(),
+        myRecordingDialog.getLaunchedActivityName(),
+        myRecordingDialog.getWasEverPaused(),
+        indicator);
     }
   }
 
